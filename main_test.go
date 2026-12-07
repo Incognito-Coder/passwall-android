@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -4060,5 +4061,480 @@ func TestGeoSourcePresetsAndSwitching(t *testing.T) {
 	stCustom := loadState()
 	if stCustom.Geo.EffectiveGeoSource() != "custom" || !strings.Contains(stCustom.Geo.GeoIPURL, "cdn.jsdelivr.net/gh/FDeghy") {
 		t.Fatalf("expected custom jsDelivr URL preserved with source=custom, got %+v", stCustom.Geo)
+	}
+}
+
+func TestWireGuardParsingEditorRuntimeAndSub(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	// 1. wireguard:// URI containing unencoded '/' and '+' in base64 keys
+	wgURI := "wireguard://yAnz5TF%2B/fakeSecretKeyWithSlash+Plus%3D@engage.cloudflareclient.com:2408?address=172.16.0.2%2F32,2606:4700:110::2/128&publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo%3D&presharedkey=cHNrc2VjcmV0a2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTA%3D&reserved=12,34,56&mtu=1280&keepalive=25&allowedips=0.0.0.0/0,::/0#CF-WARP-Test"
+	node, err := parseShareURI(wgURI, "manual")
+	if err != nil {
+		t.Fatalf("parseShareURI wireguard:// failed: %v", err)
+	}
+	if node.Protocol != "wireguard" || node.Address != "engage.cloudflareclient.com" || node.Port != 2408 || node.Name != "CF-WARP-Test" {
+		t.Fatalf("unexpected WireGuard node metadata: %+v", node)
+	}
+	settings, _ := node.Outbound["settings"].(map[string]interface{})
+	if settings == nil {
+		t.Fatalf("expected WireGuard settings map, got nil")
+	}
+	if sk, _ := settings["secretKey"].(string); !strings.Contains(sk, "/") || !strings.Contains(sk, "+") {
+		t.Fatalf("expected WireGuard secretKey to preserve '/' and '+', got %q", sk)
+	}
+	if nkt, ok := settings["noKernelTun"].(bool); !ok || !nkt {
+		t.Fatalf("expected default noKernelTun=true on Android, got %#v", settings["noKernelTun"])
+	}
+	peers, _ := settings["peers"].([]interface{})
+	if len(peers) != 1 {
+		t.Fatalf("expected 1 peer, got %#v", settings["peers"])
+	}
+	peer0, _ := peers[0].(map[string]interface{})
+	if pk, _ := peer0["publicKey"].(string); !strings.Contains(pk, "+") || !strings.Contains(pk, "/") {
+		t.Fatalf("expected peer publicKey preserved cleanly, got %q", pk)
+	}
+	if psk, _ := peer0["preSharedKey"].(string); psk == "" {
+		t.Fatalf("expected peer preSharedKey preserved")
+	}
+	resBytes := extractWireGuardReservedSlice(settings["reserved"])
+	if len(resBytes) != 3 || resBytes[0] != 12 || resBytes[1] != 34 || resBytes[2] != 56 {
+		t.Fatalf("unexpected reserved bytes: %v", resBytes)
+	}
+
+	// Roundtrip via buildShareURI
+	exported := buildShareURI(node)
+	if !strings.HasPrefix(exported, "wireguard://") {
+		t.Fatalf("expected exported URI to use wireguard://, got %q", exported)
+	}
+	reimported, err := parseShareURI(exported, "manual")
+	if err != nil {
+		t.Fatalf("reimport of exported wireguard:// URI failed: %v", err)
+	}
+	reSettings, _ := reimported.Outbound["settings"].(map[string]interface{})
+	rePeers, _ := reSettings["peers"].([]interface{})
+	rePeer0, _ := rePeers[0].(map[string]interface{})
+	if reSettings["secretKey"] != settings["secretKey"] || rePeer0["publicKey"] != peer0["publicKey"] || reimported.Name != node.Name {
+		t.Fatalf("WireGuard share URI roundtrip mismatch: got settings=%#v name=%q", reSettings, reimported.Name)
+	}
+
+	// 2. wg:// scheme with IPv6 endpoint and base64 reserved (EjQ4 == 18,52,56)
+	wgV6URI := "wg://privateKeyBase64Value=@[2606:4700:d0::a29f:c001]:2408?address=172.16.0.2/32&publickey=pubKeyValue=&reserved=EjQ4#WARP-v6"
+	v6Node, err := parseShareURI(wgV6URI, "manual")
+	if err != nil {
+		t.Fatalf("parseShareURI wg:// IPv6 failed: %v", err)
+	}
+	if v6Node.Address != "2606:4700:d0::a29f:c001" || v6Node.Port != 2408 {
+		t.Fatalf("unexpected IPv6 WireGuard endpoint: %s:%d", v6Node.Address, v6Node.Port)
+	}
+	if _, err := parseWireGuardReserved("0c2238"); err != nil {
+		t.Fatalf("expected hex reserved bytes to parse, got %v", err)
+	}
+
+	// 3. WireGuard INI .conf import (both direct parser and /api/nodes import)
+	wgINI := `# WG tunnel profile
+[Interface]
+PrivateKey = cHJpdmF0ZUtleUZyb21JbmkxMjM0NTY3ODkwMTIzNA==
+Address = 10.66.66.2/32, fd42:42:42::2/128
+MTU = 1380
+
+[Peer]
+PublicKey = cHVibGljS2V5RnJvbUluaTEyMzQ1Njc4OTAxMjM0NQ==
+PresharedKey = cHNrRnJvbUluaTEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = wg.example.org:51820
+PersistentKeepalive = 20
+Reserved = 10,20,30
+`
+	iniNode, err := parseWireGuardINI(wgINI, "manual")
+	if err != nil {
+		t.Fatalf("parseWireGuardINI failed: %v", err)
+	}
+	if iniNode.Address != "wg.example.org" || iniNode.Port != 51820 || iniNode.Name != "wg-wg.example.org:51820" {
+		t.Fatalf("unexpected INI WireGuard node metadata: %+v", iniNode)
+	}
+
+	mux := buildWebMux()
+	rrINI := httptest.NewRecorder()
+	iniBody, _ := json.Marshal(map[string]string{"action": "import", "uri": wgINI})
+	mux.ServeHTTP(rrINI, httptest.NewRequest(http.MethodPost, "/api/nodes", bytes.NewReader(iniBody)))
+	if rrINI.Code != http.StatusOK {
+		t.Fatalf("POST /api/nodes import WireGuard INI failed: %d %s", rrINI.Code, rrINI.Body.String())
+	}
+
+	// 4. applyNodeEditRequest editing into WireGuard & Xray JSON import
+	edited := iniNode
+	nktTrue := true
+	err = applyNodeEditRequest(&edited, NodeEditRequest{
+		Name:           "Edited-WG",
+		Protocol:       "wireguard",
+		Address:        "wg-new.example.org",
+		Port:           51821,
+		WgSecretKey:    "newSecretKeyValue123=",
+		WgPublicKey:    "newPublicKeyValue123=",
+		WgPreSharedKey: "newPskValue123=",
+		WgLocalAddress: "172.16.0.5/32",
+		WgAllowedIPs:   "0.0.0.0/0",
+		WgReserved:     "1,2,3",
+		WgMTU:          1400,
+		WgKeepAlive:    15,
+		WgNoKernelTun:  &nktTrue,
+	})
+	if err != nil {
+		t.Fatalf("applyNodeEditRequest wireguard failed: %v", err)
+	}
+	if edited.Address != "wg-new.example.org" || edited.Port != 51821 || edited.Name != "Edited-WG" {
+		t.Fatalf("unexpected edited WG metadata: %+v", edited)
+	}
+
+	// 5. prepareRuntimeConfig with active WireGuard node injects BypassMark and bypasses endpoint domain
+	st := loadState()
+	st.ProxyMode = "rule"
+	st.Nodes = []NodeProfile{edited}
+	st.ActiveNode = edited.ID
+	if err := saveState(st); err != nil {
+		t.Fatalf("saveState failed: %v", err)
+	}
+	if err := prepareRuntimeConfig(false); err != nil {
+		t.Fatalf("prepareRuntimeConfig failed: %v", err)
+	}
+	rtBytes, err := os.ReadFile(RuntimeConfig)
+	if err != nil {
+		t.Fatalf("failed reading RuntimeConfig: %v", err)
+	}
+	var rtCfg map[string]interface{}
+	if err := json.Unmarshal(rtBytes, &rtCfg); err != nil {
+		t.Fatalf("invalid runtime JSON: %v", err)
+	}
+	var proxyOB map[string]interface{}
+	if obs, ok := rtCfg["outbounds"].([]interface{}); ok {
+		for _, item := range obs {
+			if m, ok := item.(map[string]interface{}); ok && m["tag"] == "proxy" {
+				proxyOB = m
+				break
+			}
+		}
+	}
+	if proxyOB == nil || proxyOB["protocol"] != "wireguard" {
+		t.Fatalf("expected runtime proxy outbound protocol=wireguard, got %#v", proxyOB)
+	}
+	ss, _ := proxyOB["streamSettings"].(map[string]interface{})
+	sockopt, _ := ss["sockopt"].(map[string]interface{})
+	if markVal, _ := sockopt["mark"].(float64); int(markVal) != BypassMark {
+		t.Fatalf("expected runtime WireGuard outbound sockopt.mark=%d, got %#v", BypassMark, sockopt)
+	}
+	if !strings.Contains(string(rtBytes), "wg-new.example.org") {
+		t.Fatalf("expected runtime config to bypass WireGuard endpoint domain wg-new.example.org")
+	}
+
+	// 6. Xray JSON & mixed WireGuard subscription parsing (plain + base64)
+	mixedSub := strings.Join([]string{
+		wgURI,
+		`{"tag":"wg-json","remarks":"JSON-WG-Node","protocol":"wireguard","settings":{"secretKey":"abc=","address":["10.0.0.2/32"],"noKernelTun":true,"peers":[{"endpoint":"json-wg.example.com:51820","publicKey":"xyz="}]}}`,
+	}, "\n")
+	parsedPlain, err := parseSubscriptionContent([]byte(mixedSub), "sub-wg-test")
+	if err != nil {
+		t.Fatalf("parseSubscriptionContent mixed failed: %v", err)
+	}
+	if len(parsedPlain) != 2 || parsedPlain[0].Protocol != "wireguard" || parsedPlain[1].Protocol != "wireguard" {
+		t.Fatalf("expected 2 wireguard nodes from mixed sub, got %+v", parsedPlain)
+	}
+	if parsedPlain[0].SubID != "sub-wg-test" || parsedPlain[1].Name != "JSON-WG-Node" {
+		t.Fatalf("unexpected SubID/Name on JSON+URI parsed nodes: %+v", parsedPlain)
+	}
+	b64Sub := base64.StdEncoding.EncodeToString([]byte(wgURI))
+	parsedB64, err := parseSubscriptionContent([]byte(b64Sub), "sub-wg-b64")
+	if err != nil || len(parsedB64) != 1 || parsedB64[0].Protocol != "wireguard" {
+		t.Fatalf("base64 WireGuard sub parse failed: %v nodes=%+v", err, parsedB64)
+	}
+
+	// 7. WireGuard UDP latency check against an open local UDP socket
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.ListenPacket failed: %v", err)
+	}
+	defer pc.Close()
+	_, portStr, _ := net.SplitHostPort(pc.LocalAddr().String())
+	udpPort, _ := strconv.Atoi(portStr)
+	wgLocal := NodeProfile{
+		Protocol: "wireguard",
+		Address:  "127.0.0.1",
+		Port:     udpPort,
+	}
+	if lat := measureWireGuardLatency(wgLocal, directDialer(time.Second)); lat < 1 {
+		t.Fatalf("expected positive WireGuard UDP probe latency against listening socket, got %d", lat)
+	}
+}
+
+func TestMultiSubscriptionAndActiveNodePreservation(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	// 1. Legacy single-sub migration in loadState()
+	legacyState := PanelState{
+		ProxyMode:       "rule",
+		SubURL:          "https://legacy.example.com/sub",
+		SubInsecure:     true,
+		AutoUpdateHours: 12,
+		ActiveNode:      "legacy-n2",
+		Nodes: []NodeProfile{
+			{ID: "legacy-n1", Name: "Legacy-1", Group: "sub", Protocol: "vless", Address: "l1.example.com", Port: 443},
+			{ID: "legacy-n2", Name: "Legacy-2", Group: "sub", Protocol: "vless", Address: "l2.example.com", Port: 443},
+		},
+	}
+	if err := saveState(legacyState); err != nil {
+		t.Fatalf("saveState legacy failed: %v", err)
+	}
+	invalidateStateCache()
+	migrated := loadState()
+	if len(migrated.Subscriptions) != 1 || migrated.Subscriptions[0].URL != "https://legacy.example.com/sub" || !migrated.Subscriptions[0].Insecure || migrated.Subscriptions[0].AutoUpdateHours != 12 {
+		t.Fatalf("legacy sub migration failed: %+v", migrated.Subscriptions)
+	}
+	if migrated.Nodes[0].SubID != migrated.Subscriptions[0].ID || migrated.Subscriptions[0].NodeCount != 2 {
+		t.Fatalf("expected legacy sub nodes backfilled with SubID and NodeCount=2, got node0=%+v sub0=%+v", migrated.Nodes[0], migrated.Subscriptions[0])
+	}
+
+	// Reset to clean state for HTTP multi-sub tests
+	if err := saveState(PanelState{ProxyMode: "rule"}); err != nil {
+		t.Fatalf("reset state failed: %v", err)
+	}
+
+	// Two mock subscription servers
+	subABody := "vless://11111111-1111-1111-1111-111111111111@sub-a1.example.com:443?type=ws#SubA-One\n" +
+		"vless://22222222-2222-2222-2222-222222222222@sub-a2.example.com:443?type=ws#SubA-Two\n" +
+		"wireguard://privKeySubA%3D@wg-a.example.com:51820?address=172.16.0.2/32&publickey=pubKeySubA%3D#SubA-WG"
+	subBBody := "trojan://secretpass@sub-b1.example.org:443#SubB-One"
+	subBFetches := 0
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(subABody))))
+	}))
+	defer srvA.Close()
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subBFetches++
+		_, _ = w.Write([]byte(subBBody))
+	}))
+	defer srvB.Close()
+
+	mux := buildWebMux()
+
+	// Add Sub A (with fetch_now) and Sub B (with fetch_now)
+	addSub := func(name, urlStr string) string {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]interface{}{
+			"action":    "add",
+			"name":      name,
+			"url":       urlStr,
+			"fetch_now": true,
+		})
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(payload)))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("addSub %s failed: %d %s", name, rr.Code, rr.Body.String())
+		}
+		var resp map[string]interface{}
+		_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+		id, _ := resp["id"].(string)
+		if id == "" {
+			t.Fatalf("expected non-empty sub id, got %s", rr.Body.String())
+		}
+		return id
+	}
+
+	subAID := addSub("Provider-A", srvA.URL+"/feed-a")
+	subBID := addSub("Provider-B", srvB.URL+"/feed-b")
+
+	// Also create a manual node
+	rrMan := httptest.NewRecorder()
+	mux.ServeHTTP(rrMan, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(`{"action":"import","uri":"vless://99999999-9999-9999-9999-999999999999@manual.example.net:443?type=tcp#Manual-Pin"}`)))
+	if rrMan.Code != http.StatusOK {
+		t.Fatalf("import manual node failed: %d %s", rrMan.Code, rrMan.Body.String())
+	}
+
+	// Verify GET /api/sub lists both subscriptions with accurate counts
+	rrGetSub := httptest.NewRecorder()
+	mux.ServeHTTP(rrGetSub, httptest.NewRequest(http.MethodGet, "/api/sub", nil))
+	if rrGetSub.Code != http.StatusOK {
+		t.Fatalf("GET /api/sub failed: %d", rrGetSub.Code)
+	}
+	var getSubResp struct {
+		Subscriptions []SubProfile `json:"subscriptions"`
+	}
+	if err := json.Unmarshal(rrGetSub.Body.Bytes(), &getSubResp); err != nil {
+		t.Fatalf("decode GET /api/sub failed: %v", err)
+	}
+	if len(getSubResp.Subscriptions) != 2 || getSubResp.Subscriptions[0].NodeCount != 3 || getSubResp.Subscriptions[1].NodeCount != 1 {
+		t.Fatalf("unexpected GET /api/sub counts: %+v", getSubResp.Subscriptions)
+	}
+
+	// Verify prepareRuntimeConfig bypasses BOTH subscription hosts
+	stNow := loadState()
+	stNow.Subscriptions = append(stNow.Subscriptions, SubProfile{ID: "extra-domain", Name: "DomainSub", URL: "https://sub-host-a.example.com/list"})
+	stNow.Subscriptions = append(stNow.Subscriptions, SubProfile{ID: "extra-domain-b", Name: "DomainSubB", URL: "https://sub-host-b.example.org/list"})
+	_ = saveState(stNow)
+	if err := prepareRuntimeConfig(false); err != nil {
+		t.Fatalf("prepareRuntimeConfig multi-sub failed: %v", err)
+	}
+	rtRaw, _ := os.ReadFile(RuntimeConfig)
+	if !strings.Contains(string(rtRaw), "sub-host-a.example.com") || !strings.Contains(string(rtRaw), "sub-host-b.example.org") {
+		t.Fatalf("expected all subscription hostnames in runtime direct bypass rules")
+	}
+
+	// Test ActiveNode preservation on sub update (DO NOT jump to first node!)
+	st := loadState()
+	var subA2ID, subB1ID, manualID string
+	for i := range st.Nodes {
+		switch st.Nodes[i].Name {
+		case "SubA-Two":
+			subA2ID = st.Nodes[i].ID
+			st.Nodes[i].LatencyMs = 42 // Should also be preserved across sub update!
+		case "SubB-One":
+			subB1ID = st.Nodes[i].ID
+		case "Manual-Pin":
+			manualID = st.Nodes[i].ID
+		}
+	}
+	if subA2ID == "" || subB1ID == "" || manualID == "" {
+		t.Fatalf("missing expected nodes: %+v", st.Nodes)
+	}
+	st.ActiveNode = subA2ID
+	_ = saveState(st)
+
+	// Reorder and rename SubA-Two -> SubA-Two-Renamed while keeping identical server/UUID/port fingerprint
+	subABody = "vless://33333333-3333-3333-3333-333333333333@sub-a0.example.com:443?type=ws#SubA-Zero\n" +
+		"vless://11111111-1111-1111-1111-111111111111@sub-a1.example.com:443?type=ws#SubA-One\n" +
+		"vless://22222222-2222-2222-2222-222222222222@sub-a2.example.com:443?type=ws#SubA-Two-Renamed\n" +
+		"wireguard://privKeySubA%3D@wg-a.example.com:51820?address=172.16.0.2/32&publickey=pubKeySubA%3D#SubA-WG"
+
+	rrFetchA := httptest.NewRecorder()
+	fetchAPayload, _ := json.Marshal(map[string]string{"action": "fetch", "id": subAID})
+	mux.ServeHTTP(rrFetchA, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(fetchAPayload)))
+	if rrFetchA.Code != http.StatusOK {
+		t.Fatalf("POST /api/sub fetch A failed: %d %s", rrFetchA.Code, rrFetchA.Body.String())
+	}
+	stAfterA := loadState()
+	if stAfterA.ActiveNode != subA2ID {
+		t.Fatalf("ActiveNode jumped after sub update! want=%s got=%s", subA2ID, stAfterA.ActiveNode)
+	}
+	if len(stAfterA.Nodes) == 0 || stAfterA.Nodes[0].ID == subA2ID {
+		t.Fatalf("expected ActiveNode NOT to be node[0] (nodes=%+v)", stAfterA.Nodes)
+	}
+	foundRenamed := false
+	for _, n := range stAfterA.Nodes {
+		if n.ID == subA2ID {
+			foundRenamed = true
+			if n.Name != "SubA-Two-Renamed" || n.LatencyMs != 42 {
+				t.Fatalf("expected matched node to update name & keep LatencyMs=42, got %+v", n)
+			}
+		}
+	}
+	if !foundRenamed {
+		t.Fatalf("active node %s disappeared after update", subA2ID)
+	}
+
+	// Verify active node in Sub B stays active when Sub A updates
+	stAfterA.ActiveNode = subB1ID
+	_ = saveState(stAfterA)
+	rrFetchA2 := httptest.NewRecorder()
+	mux.ServeHTTP(rrFetchA2, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(fetchAPayload)))
+	if rrFetchA2.Code != http.StatusOK {
+		t.Fatalf("second fetch A failed: %d", rrFetchA2.Code)
+	}
+	if stKeepB := loadState(); stKeepB.ActiveNode != subB1ID {
+		t.Fatalf("updating Sub A changed ActiveNode from Sub B node %s to %s", subB1ID, stKeepB.ActiveNode)
+	}
+
+	// Verify active manual node stays active when all subs update
+	stKeepB := loadState()
+	stKeepB.ActiveNode = manualID
+	_ = saveState(stKeepB)
+
+	// Toggle Sub B disabled, then Update All -> Sub B should NOT be fetched
+	fetchesBefore := subBFetches
+	togglePayload, _ := json.Marshal(map[string]string{"action": "toggle", "id": subBID})
+	rrToggle := httptest.NewRecorder()
+	mux.ServeHTTP(rrToggle, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(togglePayload)))
+	if rrToggle.Code != http.StatusOK {
+		t.Fatalf("toggle Sub B failed: %d %s", rrToggle.Code, rrToggle.Body.String())
+	}
+
+	rrFetchAll := httptest.NewRecorder()
+	mux.ServeHTTP(rrFetchAll, httptest.NewRequest(http.MethodPost, "/api/sub", strings.NewReader(`{"action":"fetch","id":""}`)))
+	if rrFetchAll.Code != http.StatusOK {
+		t.Fatalf("fetch all enabled subs failed: %d %s", rrFetchAll.Code, rrFetchAll.Body.String())
+	}
+	if subBFetches != fetchesBefore {
+		t.Fatalf("expected disabled Sub B not to be fetched during Update All (before=%d after=%d)", fetchesBefore, subBFetches)
+	}
+	if stKeepManual := loadState(); stKeepManual.ActiveNode != manualID {
+		t.Fatalf("updating all subs changed ActiveNode from manual node %s to %s", manualID, stKeepManual.ActiveNode)
+	}
+
+	// Delete Sub B -> only Sub B nodes removed, Sub A + Manual kept
+	delPayload, _ := json.Marshal(map[string]string{"action": "delete", "id": subBID})
+	rrDel := httptest.NewRecorder()
+	mux.ServeHTTP(rrDel, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(delPayload)))
+	if rrDel.Code != http.StatusOK {
+		t.Fatalf("delete Sub B failed: %d %s", rrDel.Code, rrDel.Body.String())
+	}
+	stAfterDel := loadState()
+	for _, n := range stAfterDel.Nodes {
+		if n.SubID == subBID {
+			t.Fatalf("expected nodes of deleted Sub B removed, still found %+v", n)
+		}
+	}
+
+	// Delete remaining subscriptions (including last one) -> must not resurrect from legacy SubURL, and Manual-Pin stays
+	for _, s := range stAfterDel.Subscriptions {
+		delAllPayload, _ := json.Marshal(map[string]string{"action": "delete", "id": s.ID})
+		rrDelItem := httptest.NewRecorder()
+		mux.ServeHTTP(rrDelItem, httptest.NewRequest(http.MethodPost, "/api/sub", bytes.NewReader(delAllPayload)))
+		if rrDelItem.Code != http.StatusOK {
+			t.Fatalf("delete sub %s failed: %d %s", s.ID, rrDelItem.Code, rrDelItem.Body.String())
+		}
+	}
+	invalidateStateCache()
+	stZeroSubs := loadState()
+	if len(stZeroSubs.Subscriptions) != 0 || stZeroSubs.SubURL != "" {
+		t.Fatalf("expected 0 subscriptions and cleared SubURL after deleting all subs, got subs=%+v sub_url=%q", stZeroSubs.Subscriptions, stZeroSubs.SubURL)
+	}
+	if len(stZeroSubs.Nodes) != 1 || stZeroSubs.Nodes[0].ID != manualID || stZeroSubs.ActiveNode != manualID {
+		t.Fatalf("expected only Manual-Pin kept and active, got nodes=%+v active=%q", stZeroSubs.Nodes, stZeroSubs.ActiveNode)
+	}
+
+	// Verify multi-line manual import adds all nodes and sets first as active
+	rrMultiImport := httptest.NewRecorder()
+	multiImportBody, _ := json.Marshal(map[string]string{
+		"action": "import",
+		"uri":    "wireguard://privM1%3D@wg-m1.example.com:51820?address=10.0.0.2/32&publickey=pubM1%3D#Multi-WG-1\nvless://aaaaaaa1-1111-1111-1111-111111111111@v-m2.example.com:443?type=tcp#Multi-VL-2",
+	})
+	mux.ServeHTTP(rrMultiImport, httptest.NewRequest(http.MethodPost, "/api/nodes", bytes.NewReader(multiImportBody)))
+	if rrMultiImport.Code != http.StatusOK {
+		t.Fatalf("multi-line manual import failed: %d %s", rrMultiImport.Code, rrMultiImport.Body.String())
+	}
+	stAfterMulti := loadState()
+	if len(stAfterMulti.Nodes) != 3 {
+		t.Fatalf("expected 3 nodes after multi-line import, got %d (%+v)", len(stAfterMulti.Nodes), stAfterMulti.Nodes)
+	}
+
+	// Verify AppVersion updated to v1.2.7
+	if AppVersion != "v1.2.7" {
+		t.Fatalf("expected AppVersion v1.2.7, got %q", AppVersion)
+	}
+
+	// Verify Web UI elements for WireGuard editor and multi-subscription management
+	for _, needle := range []string{
+		`id="subList"`,
+		`id="subNameInput"`,
+		`id="btnUpdateAllSubs"`,
+		`id="editAuthWgRow"`,
+		`id="editNodeWgSecretKey"`,
+		`id="editNodeWgPublicKey"`,
+		`id="editNodeWgNoKernelTun"`,
+		`function updateAllSubs()`,
+	} {
+		if !strings.Contains(dashboardHTML, needle) {
+			t.Errorf("dashboardHTML missing multi-sub/WireGuard element %q", needle)
+		}
 	}
 }

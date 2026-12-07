@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,7 +37,7 @@ var (
 	PidFile       = "/dev/passwall-droid.pid"
 	PackagesFile  = "/data/system/packages.list"
 	WebListenAddr = "0.0.0.0:9090"
-	AppVersion       = "v1.2.6"
+	AppVersion       = "v1.2.7"
 	DefaultGeoSource = "chocolate4u"
 
 	PersistDir        = "/data/adb/passwall"
@@ -195,10 +196,29 @@ var bypassCIDRsV4 = []string{
 	"224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
 }
 
+type SubProfile struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	URL             string `json:"url"`
+	Insecure        bool   `json:"insecure"`
+	AutoUpdateHours int    `json:"auto_update_hours"`
+	LastUpdate      string `json:"last_update"`
+	NodeCount       int    `json:"node_count"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+}
+
+func (s SubProfile) IsEnabled() bool {
+	if s.Enabled == nil {
+		return true
+	}
+	return *s.Enabled
+}
+
 type NodeProfile struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
-	Group     string                 `json:"group"` // "manual" or "sub"
+	Group     string                 `json:"group"`            // "manual" or "sub"
+	SubID     string                 `json:"sub_id,omitempty"` // Subscription ID when Group == "sub"
 	Protocol  string                 `json:"protocol"`
 	Address   string                 `json:"address"`
 	Port      int                    `json:"port"`
@@ -501,6 +521,7 @@ type PanelState struct {
 	SubInsecure        bool          `json:"sub_insecure"`      // Ignore SSL/TLS cert errors
 	AutoUpdateHours    int           `json:"auto_update_hours"` // 0 = disabled
 	LastSubUpdate      string        `json:"last_sub_update"`
+	Subscriptions      []SubProfile  `json:"subscriptions,omitempty"`
 	AppFilterMode      string        `json:"app_filter_mode"` // "bypass" or "proxy"
 	SelectedUIDs       []int         `json:"selected_uids"`
 	LocalhostProxy     bool          `json:"localhost_proxy"`      // Proxy local device (default true)
@@ -553,10 +574,19 @@ type NodeEditRequest struct {
 	RealityPBK    string                 `json:"pbk"`
 	RealitySID    string                 `json:"sid"`
 	RealitySPX    string                 `json:"spx"`
-	HyUp          string                 `json:"hy_up"`
-	HyDown        string                 `json:"hy_down"`
+	HyUp                  string                 `json:"hy_up"`
+	HyDown                string                 `json:"hy_down"`
 	HyObfsType            string                 `json:"obfs_type"`
 	HyObfsPass            string                 `json:"obfs_password"`
+	WgSecretKey           string                 `json:"wg_secret_key"`
+	WgPublicKey           string                 `json:"wg_public_key"`
+	WgPreSharedKey        string                 `json:"wg_pre_shared_key"`
+	WgLocalAddress        string                 `json:"wg_local_address"`
+	WgAllowedIPs          string                 `json:"wg_allowed_ips"`
+	WgReserved            string                 `json:"wg_reserved"`
+	WgMTU                 int                    `json:"wg_mtu"`
+	WgKeepAlive           int                    `json:"wg_keep_alive"`
+	WgNoKernelTun         *bool                  `json:"wg_no_kernel_tun,omitempty"`
 	SockoptDomainStrategy *string                `json:"sockopt_domain_strategy,omitempty"`
 	Activate              bool                   `json:"activate"`
 	FullEdit              bool                   `json:"full_edit"`
@@ -694,7 +724,7 @@ func getModuleVersion() string {
 		cachedModVer = AppVersion
 		return cachedModVer
 	}
-	cachedModVer = "v1.2.1"
+	cachedModVer = "v1.2.7"
 	return cachedModVer
 }
 
@@ -1126,12 +1156,24 @@ func allocateFreeLoopbackPort(start int, used map[int]bool) int {
 	return start
 }
 
+var nodeIDSeq uint64
+
+func nextNodeID(prefix string) string {
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		p = "node"
+	}
+	return fmt.Sprintf("%s-%d-%d", p, time.Now().UnixNano(), atomic.AddUint64(&nodeIDSeq, 1))
+}
+
 func normalizeNodeProtocol(p string) string {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case "hy2", "hysteria", "hysteria2":
 		return "hysteria2"
 	case "ss", "shadowsocks":
 		return "shadowsocks"
+	case "wg", "wireguard":
+		return "wireguard"
 	case "vless":
 		return "vless"
 	case "vmess":
@@ -1151,6 +1193,140 @@ func outboundProtocolForNode(p string) string {
 	return norm
 }
 
+func stringSliceFromInterface(raw interface{}) []string {
+	var out []string
+	switch v := raw.(type) {
+	case []interface{}:
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	}
+	return out
+}
+
+func parseWireGuardEndpoint(ep string) (string, int) {
+	ep = strings.TrimSpace(ep)
+	if ep == "" {
+		return "", 0
+	}
+	if h, pStr, err := net.SplitHostPort(ep); err == nil {
+		port, _ := strconv.Atoi(pStr)
+		return strings.Trim(h, "[]"), port
+	}
+	return strings.Trim(ep, "[]"), 0
+}
+
+func cleanWireGuardKey(s string) string {
+	trimmed := strings.TrimSpace(s)
+	// Query decoding converts unencoded '+' in base64 keys into ' '
+	if strings.Contains(trimmed, " ") {
+		trimmed = strings.ReplaceAll(trimmed, " ", "+")
+	}
+	return trimmed
+}
+
+func parseCommaSeparatedList(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	normalized := strings.NewReplacer(";", ",", "\r", ",", "\n", ",").Replace(raw)
+	for _, part := range strings.Split(normalized, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func parseWireGuardReserved(raw string) ([]int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	trimmed = strings.Trim(trimmed, "[]")
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" {
+		return nil, nil
+	}
+
+	if strings.ContainsAny(trimmed, ",- ") {
+		parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '-' || r == ' ' || r == '\t'
+		})
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("wireguard reserved must have 3 bytes (got %d)", len(parts))
+		}
+		out := make([]int, 3)
+		for i, p := range parts {
+			v, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil || v < 0 || v > 255 {
+				return nil, fmt.Errorf("invalid wireguard reserved byte %q", p)
+			}
+			out[i] = v
+		}
+		return out, nil
+	}
+
+	if len(trimmed) == 6 {
+		isHex := true
+		for _, ch := range trimmed {
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+				isHex = false
+				break
+			}
+		}
+		if isHex {
+			out := make([]int, 3)
+			for i := 0; i < 3; i++ {
+				v, _ := strconv.ParseInt(trimmed[i*2:i*2+2], 16, 16)
+				out[i] = int(v)
+			}
+			return out, nil
+		}
+	}
+
+	dec, err := decodeBase64Flexible(cleanWireGuardKey(trimmed))
+	if err == nil && len(dec) == 3 {
+		return []int{int(dec[0]), int(dec[1]), int(dec[2])}, nil
+	}
+	return nil, fmt.Errorf("invalid wireguard reserved %q (expected 3 comma-separated bytes, 6-char hex, or 3-byte base64)", raw)
+}
+
+func extractWireGuardReservedSlice(raw interface{}) []int {
+	switch v := raw.(type) {
+	case []int:
+		if len(v) == 3 {
+			return v
+		}
+	case []interface{}:
+		if len(v) == 3 {
+			return []int{jsonIntValue(v[0]), jsonIntValue(v[1]), jsonIntValue(v[2])}
+		}
+	case string:
+		if res, err := parseWireGuardReserved(v); err == nil && len(res) == 3 {
+			return res
+		}
+	}
+	return nil
+}
+
+func formatWireGuardReserved(raw interface{}) string {
+	res := extractWireGuardReservedSlice(raw)
+	if len(res) != 3 {
+		return ""
+	}
+	return fmt.Sprintf("%d,%d,%d", res[0], res[1], res[2])
+}
+
 func syncNodeProfileFromOutbound(node *NodeProfile) {
 	if node == nil || node.Outbound == nil {
 		return
@@ -1159,6 +1335,20 @@ func syncNodeProfileFromOutbound(node *NodeProfile) {
 		node.Protocol = normalizeNodeProtocol(proto)
 	}
 	if settings, ok := node.Outbound["settings"].(map[string]interface{}); ok && settings != nil {
+		if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
+			if pObj, ok := peers[0].(map[string]interface{}); ok {
+				if ep, _ := pObj["endpoint"].(string); ep != "" {
+					h, p := parseWireGuardEndpoint(ep)
+					if h != "" {
+						node.Address = h
+					}
+					if p > 0 {
+						node.Port = p
+					}
+				}
+				return
+			}
+		}
 		if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
 			if vObj, ok := vnext[0].(map[string]interface{}); ok {
 				if addr, _ := vObj["address"].(string); addr != "" {
@@ -1207,7 +1397,7 @@ func applyNodeEditRequest(node *NodeProfile, req NodeEditRequest) error {
 		proto = normalizeNodeProtocol(node.Protocol)
 	}
 	switch proto {
-	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2":
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "wireguard":
 	default:
 		return fmt.Errorf("unsupported protocol %q", proto)
 	}
@@ -1227,6 +1417,8 @@ func applyNodeEditRequest(node *NodeProfile, req NodeEditRequest) error {
 	if port <= 0 || port > 65535 {
 		if proto == "shadowsocks" && port == 0 {
 			port = 8388
+		} else if proto == "wireguard" && port == 0 {
+			port = 51820
 		} else if port == 0 {
 			port = 443
 		} else {
@@ -1411,9 +1603,106 @@ func applyNodeEditRequest(node *NodeProfile, req NodeEditRequest) error {
 	case "hysteria2":
 		delete(settings, "vnext")
 		delete(settings, "servers")
+		delete(settings, "peers")
+		delete(settings, "secretKey")
+		delete(settings, "noKernelTun")
+		delete(settings, "mtu")
+		delete(settings, "reserved")
 		settings["version"] = 2
 		settings["address"] = addr
 		settings["port"] = port
+
+	case "wireguard":
+		delete(settings, "vnext")
+		delete(settings, "servers")
+		delete(settings, "version")
+		delete(settings, "port")
+
+		var p0 map[string]interface{}
+		if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
+			p0, _ = peers[0].(map[string]interface{})
+		}
+		if p0 == nil {
+			p0 = map[string]interface{}{}
+		}
+
+		secret := cleanWireGuardKey(req.WgSecretKey)
+		if secret == "" {
+			if cur, _ := settings["secretKey"].(string); cur != "" {
+				secret = cur
+			}
+		}
+		if secret == "" {
+			return fmt.Errorf("WireGuard secretKey (private key) is required")
+		}
+
+		pub := cleanWireGuardKey(req.WgPublicKey)
+		if pub == "" {
+			if cur, _ := p0["publicKey"].(string); cur != "" {
+				pub = cur
+			}
+		}
+		if pub == "" {
+			return fmt.Errorf("WireGuard peer publicKey is required")
+		}
+
+		settings["secretKey"] = secret
+		if req.WgNoKernelTun != nil {
+			settings["noKernelTun"] = *req.WgNoKernelTun
+		} else if _, hasNKT := settings["noKernelTun"]; !hasNKT {
+			settings["noKernelTun"] = true
+		}
+
+		if localAddrs := parseCommaSeparatedList(req.WgLocalAddress); len(localAddrs) > 0 {
+			arr := make([]interface{}, len(localAddrs))
+			for i, a := range localAddrs {
+				arr[i] = a
+			}
+			settings["address"] = arr
+		} else if req.FullEdit {
+			delete(settings, "address")
+		}
+
+		if req.WgMTU > 0 {
+			settings["mtu"] = req.WgMTU
+		} else if req.FullEdit {
+			delete(settings, "mtu")
+		}
+
+		if strings.TrimSpace(req.WgReserved) != "" {
+			resBytes, err := parseWireGuardReserved(req.WgReserved)
+			if err != nil {
+				return err
+			}
+			if len(resBytes) == 3 {
+				settings["reserved"] = []interface{}{resBytes[0], resBytes[1], resBytes[2]}
+			}
+		} else if req.FullEdit {
+			delete(settings, "reserved")
+		}
+
+		p0["endpoint"] = net.JoinHostPort(addr, strconv.Itoa(port))
+		p0["publicKey"] = pub
+		if psk := cleanWireGuardKey(req.WgPreSharedKey); psk != "" {
+			p0["preSharedKey"] = psk
+		} else if req.FullEdit {
+			delete(p0, "preSharedKey")
+		}
+		if allowed := parseCommaSeparatedList(req.WgAllowedIPs); len(allowed) > 0 {
+			arr := make([]interface{}, len(allowed))
+			for i, a := range allowed {
+				arr[i] = a
+			}
+			p0["allowedIPs"] = arr
+		} else if req.FullEdit {
+			delete(p0, "allowedIPs")
+		}
+		if req.WgKeepAlive > 0 {
+			p0["keepAlive"] = req.WgKeepAlive
+		} else if req.FullEdit {
+			delete(p0, "keepAlive")
+		}
+		settings["peers"] = []interface{}{p0}
 	}
 	ob["settings"] = settings
 
@@ -1422,7 +1711,16 @@ func applyNodeEditRequest(node *NodeProfile, req NodeEditRequest) error {
 		ss = map[string]interface{}{}
 	}
 
-	if proto == "hysteria2" {
+	if proto == "wireguard" {
+		for _, k := range []string{"network", "security", "wsSettings", "xhttpSettings", "splithttpSettings", "httpupgradeSettings", "grpcSettings", "kcpSettings", "tcpSettings", "tlsSettings", "realitySettings", "hysteriaSettings", "finalmask", "udpmasks"} {
+			delete(ss, k)
+		}
+		if len(ss) > 0 {
+			ob["streamSettings"] = ss
+		} else {
+			delete(ob, "streamSettings")
+		}
+	} else if proto == "hysteria2" {
 		for _, k := range []string{"wsSettings", "xhttpSettings", "splithttpSettings", "httpupgradeSettings", "grpcSettings", "kcpSettings", "tcpSettings", "realitySettings"} {
 			delete(ss, k)
 		}
@@ -1925,6 +2223,78 @@ func buildShareURI(node NodeProfile) string {
 		}
 		return u.String()
 
+	case "wireguard":
+		if settings == nil {
+			return ""
+		}
+		secret, _ := settings["secretKey"].(string)
+		var addr, pub, psk string
+		var port, keepAlive int
+		var allowedIPs []string
+		if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
+			if p0, ok := peers[0].(map[string]interface{}); ok {
+				ep, _ := p0["endpoint"].(string)
+				addr, port = parseWireGuardEndpoint(ep)
+				pub, _ = p0["publicKey"].(string)
+				psk, _ = p0["preSharedKey"].(string)
+				keepAlive = jsonIntValue(p0["keepAlive"])
+				allowedIPs = append(allowedIPs, stringSliceFromInterface(p0["allowedIPs"])...)
+			}
+		}
+		if addr == "" {
+			addr = node.Address
+		}
+		if port <= 0 {
+			port = node.Port
+		}
+		if addr == "" || port <= 0 {
+			return ""
+		}
+		q := url.Values{}
+		if pub != "" {
+			q.Set("publickey", pub)
+		}
+		if psk != "" {
+			q.Set("presharedkey", psk)
+		}
+		if parts := stringSliceFromInterface(settings["address"]); len(parts) > 0 {
+			q.Set("address", strings.Join(parts, ","))
+		}
+		if mtu := jsonIntValue(settings["mtu"]); mtu > 0 {
+			q.Set("mtu", strconv.Itoa(mtu))
+		}
+		if resStr := formatWireGuardReserved(settings["reserved"]); resStr != "" {
+			q.Set("reserved", resStr)
+		}
+		if len(allowedIPs) > 0 {
+			q.Set("allowedips", strings.Join(allowedIPs, ","))
+		}
+		if keepAlive > 0 {
+			q.Set("keepalive", strconv.Itoa(keepAlive))
+		}
+		if nkt, ok := settings["noKernelTun"].(bool); ok {
+			if nkt {
+				q.Set("nokerneltun", "1")
+			} else {
+				q.Set("nokerneltun", "0")
+			}
+		}
+		if ss != nil {
+			if sockopt, ok := ss["sockopt"].(map[string]interface{}); ok {
+				if ds, _ := sockopt["domainStrategy"].(string); ds != "" {
+					q.Set("domainstrategy", ds)
+				}
+			}
+		}
+		u := url.URL{
+			Scheme:   "wireguard",
+			User:     url.User(secret),
+			Host:     net.JoinHostPort(addr, strconv.Itoa(port)),
+			RawQuery: q.Encode(),
+			Fragment: node.Name,
+		}
+		return u.String()
+
 	case "vless", "trojan":
 		var addr, userCred string
 		var port int
@@ -2098,7 +2468,21 @@ func updateNodeOutboundAddressAndPort(node *NodeProfile, newAddr string, newPort
 	}
 	settings, ok := node.Outbound["settings"].(map[string]interface{})
 	if ok && settings != nil {
-		if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
+		if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
+			if pObj, ok := peers[0].(map[string]interface{}); ok {
+				ep, _ := pObj["endpoint"].(string)
+				curHost, curPort := parseWireGuardEndpoint(ep)
+				if newAddr != "" {
+					curHost = newAddr
+				}
+				if newPort > 0 {
+					curPort = newPort
+				}
+				if curHost != "" && curPort > 0 {
+					pObj["endpoint"] = net.JoinHostPort(curHost, strconv.Itoa(curPort))
+				}
+			}
+		} else if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
 			if vObj, ok := vnext[0].(map[string]interface{}); ok {
 				if newAddr != "" {
 					vObj["address"] = newAddr
@@ -2330,13 +2714,83 @@ func sanitizePanelState(st *PanelState) {
 	if st.Nodes == nil {
 		st.Nodes = []NodeProfile{}
 	}
+	if st.Subscriptions == nil {
+		st.Subscriptions = []SubProfile{}
+	}
+	if len(st.Subscriptions) == 0 && strings.TrimSpace(st.SubURL) != "" {
+		st.Subscriptions = []SubProfile{
+			{
+				ID:              "sub-default",
+				Name:            deriveSubName(st.SubURL, 1),
+				URL:             strings.TrimSpace(st.SubURL),
+				Insecure:        st.SubInsecure,
+				AutoUpdateHours: st.AutoUpdateHours,
+				LastUpdate:      st.LastSubUpdate,
+			},
+		}
+	}
+	seenSubID := map[string]bool{}
+	var cleanSubs []SubProfile
+	for i, s := range st.Subscriptions {
+		s.URL = strings.TrimSpace(s.URL)
+		if s.URL == "" {
+			continue
+		}
+		s.ID = strings.TrimSpace(s.ID)
+		if s.ID == "" || seenSubID[s.ID] {
+			s.ID = fmt.Sprintf("sub-%d-%d", i+1, time.Now().UnixNano())
+		}
+		seenSubID[s.ID] = true
+		s.Name = strings.TrimSpace(s.Name)
+		if s.Name == "" {
+			s.Name = deriveSubName(s.URL, len(cleanSubs)+1)
+		}
+		if s.Enabled == nil {
+			bTrue := true
+			s.Enabled = &bTrue
+		}
+		s.NodeCount = 0
+		cleanSubs = append(cleanSubs, s)
+	}
+	if cleanSubs == nil {
+		cleanSubs = []SubProfile{}
+	}
+	st.Subscriptions = cleanSubs
+
+	subCountMap := map[string]int{}
 	for i := range st.Nodes {
 		if strings.TrimSpace(st.Nodes[i].ID) == "" {
-			st.Nodes[i].ID = fmt.Sprintf("restored-%d-%d", time.Now().UnixNano(), i)
+			st.Nodes[i].ID = nextNodeID("restored")
+		}
+		if st.Nodes[i].Group == "sub" && strings.TrimSpace(st.Nodes[i].SubID) == "" && len(st.Subscriptions) > 0 {
+			st.Nodes[i].SubID = st.Subscriptions[0].ID
+		}
+		if st.Nodes[i].SubID != "" {
+			subCountMap[st.Nodes[i].SubID]++
 		}
 		if st.Nodes[i].Outbound != nil {
 			syncNodeProfileFromOutbound(&st.Nodes[i])
 		}
+	}
+	latestSubUpdate := ""
+	for i := range st.Subscriptions {
+		st.Subscriptions[i].NodeCount = subCountMap[st.Subscriptions[i].ID]
+		if st.Subscriptions[i].LastUpdate > latestSubUpdate {
+			latestSubUpdate = st.Subscriptions[i].LastUpdate
+		}
+	}
+	if len(st.Subscriptions) > 0 {
+		st.SubURL = st.Subscriptions[0].URL
+		st.SubInsecure = st.Subscriptions[0].Insecure
+		st.AutoUpdateHours = st.Subscriptions[0].AutoUpdateHours
+		if latestSubUpdate != "" {
+			st.LastSubUpdate = latestSubUpdate
+		}
+	} else {
+		st.SubURL = ""
+		st.SubInsecure = false
+		st.AutoUpdateHours = 0
+		st.LastSubUpdate = ""
 	}
 
 	if st.DNS.RemoteDNS == "" {
@@ -2417,6 +2871,58 @@ func sanitizePanelState(st *PanelState) {
 	}
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneStringSlice(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}
+
+func clonePanelState(st PanelState) PanelState {
+	out := st
+	if st.Subscriptions != nil {
+		out.Subscriptions = make([]SubProfile, len(st.Subscriptions))
+		for i, s := range st.Subscriptions {
+			s.Enabled = cloneBoolPtr(s.Enabled)
+			out.Subscriptions[i] = s
+		}
+	}
+	if st.SelectedUIDs != nil {
+		out.SelectedUIDs = make([]int, len(st.SelectedUIDs))
+		copy(out.SelectedUIDs, st.SelectedUIDs)
+	}
+	out.DNS.DNSRedirect = cloneBoolPtr(st.DNS.DNSRedirect)
+	out.Geo.BypassIran = cloneBoolPtr(st.Geo.BypassIran)
+	out.Geo.BypassCN = cloneBoolPtr(st.Geo.BypassCN)
+	out.Geo.BlockAds = cloneBoolPtr(st.Geo.BlockAds)
+	out.Geo.DirectDomains = cloneStringSlice(st.Geo.DirectDomains)
+	out.Geo.DirectIPs = cloneStringSlice(st.Geo.DirectIPs)
+	out.Geo.ProxyDomains = cloneStringSlice(st.Geo.ProxyDomains)
+	out.Geo.ProxyIPs = cloneStringSlice(st.Geo.ProxyIPs)
+	out.Geo.BlockDomains = cloneStringSlice(st.Geo.BlockDomains)
+	out.Geo.BlockIPs = cloneStringSlice(st.Geo.BlockIPs)
+	if st.Nodes != nil {
+		out.Nodes = make([]NodeProfile, len(st.Nodes))
+		for i, n := range st.Nodes {
+			if n.Outbound != nil {
+				n.Outbound = deepCloneMap(n.Outbound)
+			}
+			out.Nodes[i] = n
+		}
+	}
+	return out
+}
+
 func loadState() PanelState {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -2428,7 +2934,7 @@ func loadState() PanelState {
 		stateUnchanged := (errState != nil && lastStateModTime.IsZero()) || (errState == nil && statState.ModTime().Equal(lastStateModTime))
 		persistUnchanged := (errPersist != nil && lastPersistModTime.IsZero()) || (errPersist == nil && statPersist.ModTime().Equal(lastPersistModTime))
 		if stateUnchanged && persistUnchanged {
-			return cachedState
+			return clonePanelState(cachedState)
 		}
 	}
 
@@ -2499,7 +3005,7 @@ func loadState() PanelState {
 		st.ActiveNode = ""
 	}
 
-	cachedState = st
+	cachedState = clonePanelState(st)
 	cachedStateValid = true
 	lastStatePath = StateFile
 	lastPersistPath = PersistStateFile
@@ -2514,7 +3020,7 @@ func loadState() PanelState {
 		lastPersistModTime = time.Time{}
 	}
 
-	return st
+	return clonePanelState(st)
 }
 
 func saveState(st PanelState) error {
@@ -2531,7 +3037,7 @@ func saveState(st PanelState) error {
 		return err1
 	}
 
-	cachedState = st
+	cachedState = clonePanelState(st)
 	cachedStateValid = true
 	lastStatePath = StateFile
 	lastPersistPath = PersistStateFile
@@ -3021,14 +3527,27 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 		directDomains = append(directDomains, activeNodeDomain)
 	}
 	directDomains = append(directDomains, extraDirectDomains...)
-	var subHost string
-	if st.SubURL != "" {
-		if subU, err := url.Parse(st.SubURL); err == nil && subU.Hostname() != "" {
-			subHost = subU.Hostname()
-			if net.ParseIP(subHost) == nil {
-				directDomains = append(directDomains, subHost)
+	var subHosts []string
+	subHostSeen := map[string]bool{}
+	addSubURLHost := func(rawSubURL string) {
+		rawSubURL = strings.TrimSpace(rawSubURL)
+		if rawSubURL == "" {
+			return
+		}
+		if subU, err := url.Parse(rawSubURL); err == nil && subU.Hostname() != "" {
+			h := subU.Hostname()
+			if !subHostSeen[h] {
+				subHostSeen[h] = true
+				subHosts = append(subHosts, h)
+				if net.ParseIP(h) == nil {
+					directDomains = append(directDomains, h)
+				}
 			}
 		}
+	}
+	addSubURLHost(st.SubURL)
+	for _, s := range st.Subscriptions {
+		addSubURLHost(s.URL)
 	}
 
 	buildDirectDNSServer := func(addr string, withDomains bool) map[string]interface{} {
@@ -3194,20 +3713,31 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 			"outboundTag": "direct",
 		})
 	}
-	if subHost != "" && subHost != activeNodeDomain && subHost != activeNodeIP {
-		if net.ParseIP(subHost) != nil {
-			rules = append(rules, map[string]interface{}{
-				"type":        "field",
-				"ip":          []string{subHost},
-				"outboundTag": "direct",
-			})
-		} else {
-			rules = append(rules, map[string]interface{}{
-				"type":        "field",
-				"domain":      []string{subHost},
-				"outboundTag": "direct",
-			})
+	var subDirectDomains []string
+	var subDirectIPs []string
+	for _, subHost := range subHosts {
+		if subHost == "" || subHost == activeNodeDomain || subHost == activeNodeIP {
+			continue
 		}
+		if net.ParseIP(subHost) != nil {
+			subDirectIPs = append(subDirectIPs, subHost)
+		} else {
+			subDirectDomains = append(subDirectDomains, subHost)
+		}
+	}
+	if len(subDirectIPs) > 0 {
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"ip":          sanitizeStringList(subDirectIPs),
+			"outboundTag": "direct",
+		})
+	}
+	if len(subDirectDomains) > 0 {
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"domain":      sanitizeStringList(subDirectDomains),
+			"outboundTag": "direct",
+		})
 	}
 
 	// 4. Preserve custom user routing rules defined in BaseConfig (if any)
@@ -4149,9 +4679,447 @@ func decodeBase64Flexible(s string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
+func deriveSubName(rawURL string, index int) string {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return fmt.Sprintf("Sub %d", index)
+}
+
+func buildWireGuardOutbound(secretKey, publicKey, preSharedKey, endpoint string, addresses, allowedIPs, remoteDNS []string, reserved []int, mtu, keepAlive int, noKernelTun bool, sockoptDomainStrategy string) map[string]interface{} {
+	peer := map[string]interface{}{
+		"endpoint":  endpoint,
+		"publicKey": publicKey,
+	}
+	if preSharedKey != "" {
+		peer["preSharedKey"] = preSharedKey
+	}
+	if len(allowedIPs) > 0 {
+		arr := make([]interface{}, len(allowedIPs))
+		for i, a := range allowedIPs {
+			arr[i] = a
+		}
+		peer["allowedIPs"] = arr
+	}
+	if keepAlive > 0 {
+		peer["keepAlive"] = keepAlive
+	}
+
+	settings := map[string]interface{}{
+		"secretKey":   secretKey,
+		"noKernelTun": noKernelTun,
+		"peers":       []interface{}{peer},
+	}
+	if len(addresses) > 0 {
+		arr := make([]interface{}, len(addresses))
+		for i, a := range addresses {
+			arr[i] = a
+		}
+		settings["address"] = arr
+	}
+	if len(remoteDNS) > 0 {
+		arr := make([]interface{}, len(remoteDNS))
+		for i, d := range remoteDNS {
+			arr[i] = d
+		}
+		settings["remoteDNS"] = arr
+	}
+	if mtu > 0 {
+		settings["mtu"] = mtu
+	}
+	if len(reserved) == 3 {
+		settings["reserved"] = []interface{}{reserved[0], reserved[1], reserved[2]}
+	}
+
+	ob := map[string]interface{}{
+		"tag":      "proxy",
+		"protocol": "wireguard",
+		"settings": settings,
+	}
+	if ds := strings.TrimSpace(sockoptDomainStrategy); ds != "" {
+		ob["streamSettings"] = map[string]interface{}{
+			"sockopt": map[string]interface{}{
+				"domainStrategy": ds,
+			},
+		}
+	}
+	return ob
+}
+
+func parseWireGuardURI(rawURI, id, group string) (NodeProfile, error) {
+	// Normalize scheme and handle unencoded '/' or '+' inside userinfo before '@'
+	lower := strings.ToLower(rawURI)
+	schemeLen := len("wireguard://")
+	if strings.HasPrefix(lower, "wg://") {
+		schemeLen = len("wg://")
+	} else if !strings.HasPrefix(lower, "wireguard://") {
+		return NodeProfile{}, fmt.Errorf("not a wireguard URI")
+	}
+
+	rest := rawURI[schemeLen:]
+	frag := ""
+	if fIdx := strings.Index(rest, "#"); fIdx != -1 {
+		frag = rest[fIdx+1:]
+		rest = rest[:fIdx]
+	}
+	if decFrag, err := url.PathUnescape(frag); err == nil {
+		frag = decFrag
+	}
+	queryStr := ""
+	if qIdx := strings.Index(rest, "?"); qIdx != -1 {
+		queryStr = rest[qIdx+1:]
+		rest = rest[:qIdx]
+	}
+
+	var userPart, hostPortPart string
+	if atIdx := strings.LastIndex(rest, "@"); atIdx != -1 {
+		userPart = rest[:atIdx]
+		hostPortPart = rest[atIdx+1:]
+	} else {
+		hostPortPart = rest
+	}
+	hostPortPart = strings.TrimRight(hostPortPart, "/")
+
+	q, err := url.ParseQuery(queryStr)
+	if err != nil {
+		return NodeProfile{}, fmt.Errorf("invalid wireguard query parameters: %v", err)
+	}
+	getQ := func(keys ...string) string {
+		for _, want := range keys {
+			if v := q.Get(want); v != "" {
+				return v
+			}
+			for k, vals := range q {
+				if strings.EqualFold(k, want) && len(vals) > 0 && vals[0] != "" {
+					return vals[0]
+				}
+			}
+		}
+		return ""
+	}
+
+	if ep := strings.TrimSpace(getQ("endpoint")); ep != "" && hostPortPart == "" {
+		hostPortPart = ep
+	}
+	addr, port := parseWireGuardEndpoint(hostPortPart)
+	if ep := strings.TrimSpace(getQ("endpoint")); ep != "" && addr == "" {
+		addr, port = parseWireGuardEndpoint(ep)
+	}
+	if addr == "" {
+		return NodeProfile{}, fmt.Errorf("wireguard endpoint address is required")
+	}
+	if port <= 0 || port > 65535 {
+		port = 51820
+	}
+
+	secretKey := ""
+	if userPart != "" {
+		if unesc, err := url.PathUnescape(userPart); err == nil {
+			secretKey = strings.TrimSpace(unesc)
+		} else {
+			secretKey = strings.TrimSpace(userPart)
+		}
+	}
+	if secretKey == "" {
+		secretKey = cleanWireGuardKey(getQ("secretkey", "secret_key", "privatekey", "private_key", "sk"))
+	}
+	if secretKey == "" {
+		return NodeProfile{}, fmt.Errorf("wireguard secretKey (private key) is required")
+	}
+
+	pubKey := cleanWireGuardKey(getQ("publickey", "public_key", "peerpublickey", "peer_public_key", "pk"))
+	if pubKey == "" {
+		return NodeProfile{}, fmt.Errorf("wireguard peer publicKey is required")
+	}
+	psk := cleanWireGuardKey(getQ("presharedkey", "pre_shared_key", "psk"))
+
+	addresses := parseCommaSeparatedList(getQ("address", "addresses", "localaddress", "local_address", "ip"))
+	allowedIPs := parseCommaSeparatedList(getQ("allowedips", "allowed_ips"))
+	remoteDNS := parseCommaSeparatedList(getQ("remotedns", "remote_dns", "dns"))
+
+	var reserved []int
+	if resRaw := getQ("reserved"); resRaw != "" {
+		reserved, err = parseWireGuardReserved(resRaw)
+		if err != nil {
+			return NodeProfile{}, err
+		}
+	}
+
+	mtu := 0
+	if mtuRaw := strings.TrimSpace(getQ("mtu")); mtuRaw != "" {
+		if m, mErr := strconv.Atoi(mtuRaw); mErr == nil && m > 0 {
+			mtu = m
+		}
+	}
+	keepAlive := 0
+	if kaRaw := strings.TrimSpace(getQ("keepalive", "keep_alive", "persistentkeepalive", "persistent_keepalive")); kaRaw != "" {
+		if ka, kaErr := strconv.Atoi(kaRaw); kaErr == nil && ka > 0 {
+			keepAlive = ka
+		}
+	}
+
+	noKernelTun := true
+	if nktRaw := strings.ToLower(strings.TrimSpace(getQ("nokerneltun", "no_kernel_tun"))); nktRaw == "0" || nktRaw == "false" {
+		noKernelTun = false
+	}
+
+	ds := strings.TrimSpace(getQ("domainstrategy", "domain_strategy"))
+	name := strings.TrimSpace(frag)
+	if name == "" {
+		name = fmt.Sprintf("wg-%s:%d", addr, port)
+	}
+
+	ob := buildWireGuardOutbound(secretKey, pubKey, psk, net.JoinHostPort(addr, strconv.Itoa(port)), addresses, allowedIPs, remoteDNS, reserved, mtu, keepAlive, noKernelTun, ds)
+	return NodeProfile{
+		ID: id, Name: name, Group: group, Protocol: "wireguard", Address: addr, Port: port, Outbound: ob,
+	}, nil
+}
+
+func parseWireGuardINI(raw string, group string) (NodeProfile, error) {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	section := ""
+	name := ""
+	var secretKey, pubKey, psk, endpoint string
+	var addresses, allowedIPs, remoteDNS []string
+	var reserved []int
+	mtu := 0
+	keepAlive := 0
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
+			comment := strings.TrimSpace(strings.TrimLeft(trimmed, "#;"))
+			lowerComment := strings.ToLower(comment)
+			if name == "" && (strings.HasPrefix(lowerComment, "name:") || strings.HasPrefix(lowerComment, "remark:") || strings.HasPrefix(lowerComment, "remarks:")) {
+				if parts := strings.SplitN(comment, ":", 2); len(parts) == 2 {
+					name = strings.TrimSpace(parts[1])
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.ToLower(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+			continue
+		}
+		// Strip inline comments
+		if cIdx := strings.IndexAny(trimmed, "#;"); cIdx != -1 {
+			trimmed = strings.TrimSpace(trimmed[:cIdx])
+		}
+		eqIdx := strings.Index(trimmed, "=")
+		if eqIdx == -1 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:eqIdx]))
+		val := strings.TrimSpace(trimmed[eqIdx+1:])
+		if val == "" {
+			continue
+		}
+		switch section {
+		case "interface":
+			switch key {
+			case "privatekey":
+				secretKey = val
+			case "address":
+				addresses = append(addresses, parseCommaSeparatedList(val)...)
+			case "mtu":
+				if m, err := strconv.Atoi(val); err == nil && m > 0 {
+					mtu = m
+				}
+			case "dns":
+				remoteDNS = append(remoteDNS, parseCommaSeparatedList(val)...)
+			case "reserved":
+				if res, err := parseWireGuardReserved(val); err == nil {
+					reserved = res
+				}
+			}
+		case "peer":
+			switch key {
+			case "publickey":
+				if pubKey == "" {
+					pubKey = val
+				}
+			case "presharedkey":
+				if psk == "" {
+					psk = val
+				}
+			case "endpoint":
+				if endpoint == "" {
+					endpoint = val
+				}
+			case "allowedips":
+				if len(allowedIPs) == 0 {
+					allowedIPs = parseCommaSeparatedList(val)
+				}
+			case "persistentkeepalive":
+				if keepAlive == 0 {
+					if ka, err := strconv.Atoi(val); err == nil && ka > 0 {
+						keepAlive = ka
+					}
+				}
+			case "reserved":
+				if len(reserved) == 0 {
+					if res, err := parseWireGuardReserved(val); err == nil {
+						reserved = res
+					}
+				}
+			}
+		}
+	}
+
+	if secretKey == "" || pubKey == "" || endpoint == "" {
+		return NodeProfile{}, fmt.Errorf("invalid WireGuard config: requires PrivateKey, PublicKey, and Endpoint")
+	}
+	addr, port := parseWireGuardEndpoint(endpoint)
+	if addr == "" {
+		return NodeProfile{}, fmt.Errorf("invalid WireGuard endpoint %q", endpoint)
+	}
+	if port <= 0 || port > 65535 {
+		port = 51820
+	}
+	if name == "" {
+		name = fmt.Sprintf("wg-%s:%d", addr, port)
+	}
+	ob := buildWireGuardOutbound(secretKey, pubKey, psk, net.JoinHostPort(addr, strconv.Itoa(port)), addresses, allowedIPs, remoteDNS, reserved, mtu, keepAlive, true, "")
+	return NodeProfile{
+		ID: nextNodeID(group), Name: name, Group: group, Protocol: "wireguard", Address: addr, Port: port, Outbound: ob,
+	}, nil
+}
+
+func outboundMapToNode(ob map[string]interface{}, nameHint, group string) (NodeProfile, bool) {
+	if ob == nil {
+		return NodeProfile{}, false
+	}
+	rawProto, _ := ob["protocol"].(string)
+	proto := normalizeNodeProtocol(rawProto)
+	switch proto {
+	case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "wireguard":
+	default:
+		return NodeProfile{}, false
+	}
+
+	obCopy := deepCloneMap(ob)
+	tag, _ := obCopy["tag"].(string)
+	obCopy["tag"] = "proxy"
+	if proto == "hysteria2" {
+		obCopy["protocol"] = "hysteria"
+	} else {
+		obCopy["protocol"] = proto
+	}
+
+	name := strings.TrimSpace(nameHint)
+	if name == "" {
+		if r, _ := ob["remarks"].(string); strings.TrimSpace(r) != "" {
+			name = strings.TrimSpace(r)
+		} else if tag != "" && !strings.EqualFold(tag, "proxy") && !strings.EqualFold(tag, "out") {
+			name = tag
+		}
+	}
+
+	node := NodeProfile{
+		ID:       nextNodeID(group),
+		Name:     name,
+		Group:    group,
+		Protocol: proto,
+		Outbound: obCopy,
+	}
+	syncNodeProfileFromOutbound(&node)
+	if node.Address == "" || node.Port <= 0 {
+		return NodeProfile{}, false
+	}
+	if node.Name == "" {
+		node.Name = fmt.Sprintf("%s-%s:%d", node.Protocol, node.Address, node.Port)
+	}
+	return node, true
+}
+
+func extractNodesFromJSONObj(obj map[string]interface{}, group string) []NodeProfile {
+	var nodes []NodeProfile
+	remark, _ := obj["remarks"].(string)
+	if remark == "" {
+		remark, _ = obj["ps"].(string)
+	}
+	if remark == "" {
+		remark, _ = obj["name"].(string)
+	}
+
+	if obs, ok := obj["outbounds"].([]interface{}); ok {
+		for _, item := range obs {
+			if obMap, ok := item.(map[string]interface{}); ok {
+				hint := remark
+				if len(nodes) > 0 {
+					hint = ""
+				}
+				if n, okNode := outboundMapToNode(obMap, hint, group); okNode {
+					nodes = append(nodes, n)
+				}
+			}
+		}
+		return nodes
+	}
+
+	if n, okNode := outboundMapToNode(obj, remark, group); okNode {
+		nodes = append(nodes, n)
+	}
+	return nodes
+}
+
+func parseXrayJSONNodes(raw string, group string) ([]NodeProfile, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty JSON")
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []map[string]interface{}
+		if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
+			return nil, fmt.Errorf("invalid JSON array: %v", err)
+		}
+		var nodes []NodeProfile
+		for _, obj := range arr {
+			nodes = append(nodes, extractNodesFromJSONObj(obj, group)...)
+		}
+		if len(nodes) == 0 {
+			return nil, fmt.Errorf("no valid proxy outbounds found in JSON array")
+		}
+		return nodes, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]interface{}
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			return nil, fmt.Errorf("invalid JSON object: %v", err)
+		}
+		nodes := extractNodesFromJSONObj(obj, group)
+		if len(nodes) == 0 {
+			return nil, fmt.Errorf("no valid proxy outbounds found in JSON")
+		}
+		return nodes, nil
+	}
+	return nil, fmt.Errorf("not a JSON config")
+}
+
 func parseShareURI(rawURI string, group string) (NodeProfile, error) {
 	rawURI = strings.TrimSpace(rawURI)
-	id := fmt.Sprintf("%s-%d", group, time.Now().UnixNano())
+	id := nextNodeID(group)
+
+	if strings.HasPrefix(rawURI, "{") || strings.HasPrefix(rawURI, "[") {
+		if strings.Contains(rawURI, "[Interface]") && strings.Contains(rawURI, "[Peer]") {
+			return parseWireGuardINI(rawURI, group)
+		}
+		nodes, err := parseXrayJSONNodes(rawURI, group)
+		if err != nil {
+			return NodeProfile{}, err
+		}
+		return nodes[0], nil
+	}
+	if strings.Contains(rawURI, "[Interface]") && strings.Contains(rawURI, "[Peer]") {
+		return parseWireGuardINI(rawURI, group)
+	}
+	lowerURI := strings.ToLower(rawURI)
+	if strings.HasPrefix(lowerURI, "wireguard://") || strings.HasPrefix(lowerURI, "wg://") {
+		return parseWireGuardURI(rawURI, id, group)
+	}
 
 	if strings.HasPrefix(rawURI, "vmess://") {
 		decoded, err := decodeBase64Flexible(strings.TrimPrefix(rawURI, "vmess://"))
@@ -4686,10 +5654,233 @@ func parseShareURI(rawURI string, group string) (NodeProfile, error) {
 	}, nil
 }
 
-func updateSubscription(subURL string, insecure bool) (int, error) {
+func parseNodesFromText(rawBody []byte, group, subID string) ([]NodeProfile, error) {
+	text := strings.TrimSpace(string(rawBody))
+	if text == "" {
+		return nil, fmt.Errorf("input content is empty")
+	}
+	looksLikeStructured := strings.Contains(text, "://") ||
+		strings.HasPrefix(text, "{") ||
+		strings.HasPrefix(text, "[") ||
+		(strings.Contains(text, "[Interface]") && strings.Contains(text, "[Peer]"))
+	if !looksLikeStructured {
+		if decoded, decErr := decodeBase64Flexible(text); decErr == nil {
+			decText := strings.TrimSpace(string(decoded))
+			if decText != "" {
+				text = decText
+			}
+		}
+	}
+
+	var parsedNodes []NodeProfile
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
+		if !(strings.Contains(text, "[Interface]") && strings.Contains(text, "[Peer]")) {
+			if jsonNodes, err := parseXrayJSONNodes(text, group); err == nil && len(jsonNodes) > 0 {
+				parsedNodes = append(parsedNodes, jsonNodes...)
+			}
+		}
+	}
+
+	if len(parsedNodes) == 0 && strings.Contains(text, "[Interface]") && strings.Contains(text, "[Peer]") {
+		// Support one or multiple WireGuard INI blocks separated by [Interface]
+		chunks := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "[Interface]")
+		for _, chunk := range chunks {
+			chunk = strings.TrimSpace(chunk)
+			if chunk == "" || !strings.Contains(chunk, "[Peer]") {
+				continue
+			}
+			if node, err := parseWireGuardINI("[Interface]\n"+chunk, group); err == nil {
+				parsedNodes = append(parsedNodes, node)
+			}
+		}
+	}
+
+	if len(parsedNodes) == 0 {
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if !strings.Contains(line, "://") && !strings.HasPrefix(line, "{") {
+				continue
+			}
+			if node, err := parseShareURI(line, group); err == nil {
+				parsedNodes = append(parsedNodes, node)
+			}
+		}
+	}
+
+	if len(parsedNodes) == 0 {
+		return nil, fmt.Errorf("no valid vless/trojan/vmess/ss/hysteria/wireguard nodes found")
+	}
+	for i := range parsedNodes {
+		parsedNodes[i].Group = group
+		parsedNodes[i].SubID = subID
+	}
+	return parsedNodes, nil
+}
+
+func parseSubscriptionContent(rawBody []byte, subID string) ([]NodeProfile, error) {
+	return parseNodesFromText(rawBody, "sub", subID)
+}
+
+func nodeCredentialFingerprint(n NodeProfile) string {
+	if n.Outbound == nil {
+		return ""
+	}
+	settings, _ := n.Outbound["settings"].(map[string]interface{})
+	ss, _ := n.Outbound["streamSettings"].(map[string]interface{})
+	if settings == nil {
+		return ""
+	}
+	switch normalizeNodeProtocol(n.Protocol) {
+	case "vless", "vmess":
+		if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
+			if vObj, ok := vnext[0].(map[string]interface{}); ok {
+				if users, ok := vObj["users"].([]interface{}); ok && len(users) > 0 {
+					if uObj, ok := users[0].(map[string]interface{}); ok {
+						id, _ := uObj["id"].(string)
+						netType := ""
+						if ss != nil {
+							netType, _ = ss["network"].(string)
+						}
+						return id + "|" + netType
+					}
+				}
+			}
+		}
+	case "trojan", "shadowsocks":
+		if servers, ok := settings["servers"].([]interface{}); ok && len(servers) > 0 {
+			if sObj, ok := servers[0].(map[string]interface{}); ok {
+				pw, _ := sObj["password"].(string)
+				method, _ := sObj["method"].(string)
+				return method + "|" + pw
+			}
+		}
+	case "hysteria2":
+		if ss != nil {
+			if hySet, ok := ss["hysteriaSettings"].(map[string]interface{}); ok {
+				auth, _ := hySet["auth"].(string)
+				return auth
+			}
+		}
+	case "wireguard":
+		sec, _ := settings["secretKey"].(string)
+		pub := ""
+		if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
+			if p0, ok := peers[0].(map[string]interface{}); ok {
+				pub, _ = p0["publicKey"].(string)
+			}
+		}
+		return sec + "|" + pub
+	}
+	return ""
+}
+
+func matchUpdatedSubNodes(oldSubNodes, newNodes []NodeProfile) []NodeProfile {
+	if len(oldSubNodes) == 0 || len(newNodes) == 0 {
+		return newNodes
+	}
+	matchedNew := make([]bool, len(newNodes))
+	usedOld := make([]bool, len(oldSubNodes))
+	oldFPs := make([]string, len(oldSubNodes))
+	newFPs := make([]string, len(newNodes))
+	for i := range oldSubNodes {
+		oldFPs[i] = nodeCredentialFingerprint(oldSubNodes[i])
+	}
+	for i := range newNodes {
+		newFPs[i] = nodeCredentialFingerprint(newNodes[i])
+	}
+
+	assignMatch := func(newIdx, oldIdx int) {
+		matchedNew[newIdx] = true
+		usedOld[oldIdx] = true
+		newNodes[newIdx].ID = oldSubNodes[oldIdx].ID
+		if newNodes[newIdx].Protocol == oldSubNodes[oldIdx].Protocol &&
+			newNodes[newIdx].Address == oldSubNodes[oldIdx].Address &&
+			newNodes[newIdx].Port == oldSubNodes[oldIdx].Port {
+			newNodes[newIdx].LatencyMs = oldSubNodes[oldIdx].LatencyMs
+		}
+	}
+
+	// Pass 1: exact match on Name + Protocol + Address + Port + Credential
+	for i := range newNodes {
+		if matchedNew[i] {
+			continue
+		}
+		for j := range oldSubNodes {
+			if usedOld[j] {
+				continue
+			}
+			if newNodes[i].Name == oldSubNodes[j].Name &&
+				newNodes[i].Protocol == oldSubNodes[j].Protocol &&
+				newNodes[i].Address == oldSubNodes[j].Address &&
+				newNodes[i].Port == oldSubNodes[j].Port &&
+				newFPs[i] == oldFPs[j] {
+				assignMatch(i, j)
+				break
+			}
+		}
+	}
+	// Pass 2: exact match on Protocol + Address + Port + Credential (handles renamed remarks)
+	for i := range newNodes {
+		if matchedNew[i] || newFPs[i] == "" {
+			continue
+		}
+		for j := range oldSubNodes {
+			if usedOld[j] {
+				continue
+			}
+			if newNodes[i].Protocol == oldSubNodes[j].Protocol &&
+				newNodes[i].Address == oldSubNodes[j].Address &&
+				newNodes[i].Port == oldSubNodes[j].Port &&
+				newFPs[i] == oldFPs[j] {
+				assignMatch(i, j)
+				break
+			}
+		}
+	}
+	// Pass 3: match on Name + Protocol + Address + Port (handles credential rotation)
+	for i := range newNodes {
+		if matchedNew[i] {
+			continue
+		}
+		for j := range oldSubNodes {
+			if usedOld[j] {
+				continue
+			}
+			if newNodes[i].Name == oldSubNodes[j].Name &&
+				newNodes[i].Protocol == oldSubNodes[j].Protocol &&
+				newNodes[i].Address == oldSubNodes[j].Address &&
+				newNodes[i].Port == oldSubNodes[j].Port {
+				assignMatch(i, j)
+				break
+			}
+		}
+	}
+	// Pass 4: match on Name + Protocol (handles endpoint IP migration under same name)
+	for i := range newNodes {
+		if matchedNew[i] {
+			continue
+		}
+		for j := range oldSubNodes {
+			if usedOld[j] {
+				continue
+			}
+			if newNodes[i].Name == oldSubNodes[j].Name &&
+				newNodes[i].Protocol == oldSubNodes[j].Protocol {
+				assignMatch(i, j)
+				break
+			}
+		}
+	}
+	return newNodes
+}
+
+func fetchSubscriptionNodes(subURL string, insecure bool, subID string) ([]NodeProfile, error) {
 	subURL = strings.TrimSpace(subURL)
 	if subURL == "" {
-		return 0, fmt.Errorf("subscription URL is empty")
+		return nil, fmt.Errorf("subscription URL is empty")
 	}
 
 	tr := &http.Transport{
@@ -4708,69 +5899,186 @@ func updateSubscription(subURL string, insecure bool) (int, error) {
 
 	req, err := http.NewRequest(http.MethodGet, subURL, nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "Passwall-Android/1.2")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("fetch failed: %v", err)
+		return nil, fmt.Errorf("fetch failed: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("HTTP %d from subscription server", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d from subscription server", resp.StatusCode)
 	}
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
-	text := strings.TrimSpace(string(rawBody))
-	if !strings.Contains(text, "://") {
-		if decoded, decErr := decodeBase64Flexible(text); decErr == nil {
-			text = string(decoded)
-		}
-	}
+	return parseSubscriptionContent(rawBody, subID)
+}
 
-	var parsedNodes []NodeProfile
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !strings.Contains(line, "://") {
-			continue
-		}
-		if node, err := parseShareURI(line, "sub"); err == nil {
-			parsedNodes = append(parsedNodes, node)
-		}
-	}
-
-	if len(parsedNodes) == 0 {
-		return 0, fmt.Errorf("no valid vless/trojan/vmess/ss/hysteria nodes found in subscription")
-	}
-
-	st := loadState()
+func applySubscriptionNodes(st *PanelState, subID string, parsedNodes []NodeProfile) {
+	var oldSubNodes []NodeProfile
 	var kept []NodeProfile
-	activeStillExists := false
+	insertIdx := -1
 	for _, existing := range st.Nodes {
-		if existing.Group != "sub" {
+		belongsToSub := (existing.SubID == subID) || (existing.Group == "sub" && existing.SubID == "" && len(st.Subscriptions) > 0 && st.Subscriptions[0].ID == subID)
+		if belongsToSub {
+			if insertIdx == -1 {
+				insertIdx = len(kept)
+			}
+			oldSubNodes = append(oldSubNodes, existing)
+		} else {
 			kept = append(kept, existing)
-			if existing.ID == st.ActiveNode {
+		}
+	}
+
+	matchedNodes := matchUpdatedSubNodes(oldSubNodes, parsedNodes)
+	if insertIdx == -1 || insertIdx >= len(kept) {
+		kept = append(kept, matchedNodes...)
+	} else {
+		updated := make([]NodeProfile, 0, len(kept)+len(matchedNodes))
+		updated = append(updated, kept[:insertIdx]...)
+		updated = append(updated, matchedNodes...)
+		updated = append(updated, kept[insertIdx:]...)
+		kept = updated
+	}
+	st.Nodes = kept
+
+	// Preserve current active node if it still exists (manual, other sub, or matched node in this sub)
+	activeStillExists := false
+	if st.ActiveNode != "" {
+		for _, n := range st.Nodes {
+			if n.ID == st.ActiveNode {
 				activeStillExists = true
+				break
 			}
 		}
 	}
-	kept = append(kept, parsedNodes...)
-
-	st.SubURL = subURL
-	st.LastSubUpdate = time.Now().Format("2006-01-02 15:04")
-	st.Nodes = kept
-	if !activeStillExists && len(parsedNodes) > 0 {
-		st.ActiveNode = parsedNodes[0].ID
+	if !activeStillExists {
+		if len(st.Nodes) > 0 {
+			st.ActiveNode = st.Nodes[0].ID
+		} else {
+			st.ActiveNode = ""
+		}
 	}
-	_ = saveState(st)
-	log.Printf("[passwall-droid] subscription updated: %d nodes imported", len(parsedNodes))
+}
+
+func updateSubscriptionByID(subID string) (int, error) {
+	st := loadState()
+	targetIdx := -1
+	for i := range st.Subscriptions {
+		if st.Subscriptions[i].ID == subID {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx == -1 {
+		return 0, fmt.Errorf("subscription %q not found", subID)
+	}
+	sub := st.Subscriptions[targetIdx]
+	parsedNodes, err := fetchSubscriptionNodes(sub.URL, sub.Insecure, sub.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	// Reload fresh state before merging in case other edits happened during HTTP fetch
+	st = loadState()
+	targetIdx = -1
+	for i := range st.Subscriptions {
+		if st.Subscriptions[i].ID == subID {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx == -1 {
+		return 0, fmt.Errorf("subscription %q was removed during update", subID)
+	}
+
+	applySubscriptionNodes(&st, subID, parsedNodes)
+	nowStr := time.Now().Format("2006-01-02 15:04")
+	st.Subscriptions[targetIdx].LastUpdate = nowStr
+	st.LastSubUpdate = nowStr
+	sanitizePanelState(&st)
+	if err := saveState(st); err != nil {
+		return 0, err
+	}
+	log.Printf("[passwall-droid] subscription %q updated: %d nodes imported (active_node=%s)", st.Subscriptions[targetIdx].Name, len(parsedNodes), st.ActiveNode)
 	return len(parsedNodes), nil
+}
+
+func updateAllSubscriptions() (int, []string, error) {
+	st := loadState()
+	if len(st.Subscriptions) == 0 {
+		return 0, nil, fmt.Errorf("no subscriptions configured")
+	}
+	var ids []string
+	for _, s := range st.Subscriptions {
+		if s.IsEnabled() && strings.TrimSpace(s.URL) != "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil, fmt.Errorf("no enabled subscriptions to update")
+	}
+
+	total := 0
+	var errs []string
+	for _, id := range ids {
+		count, err := updateSubscriptionByID(id)
+		if err != nil {
+			errs = append(errs, err.Error())
+		} else {
+			total += count
+		}
+	}
+	if total == 0 && len(errs) > 0 {
+		return 0, errs, fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
+	return total, errs, nil
+}
+
+func updateSubscription(subURL string, insecure bool) (int, error) {
+	subURL = strings.TrimSpace(subURL)
+	if subURL == "" {
+		return 0, fmt.Errorf("subscription URL is empty")
+	}
+
+	st := loadState()
+	targetID := ""
+	for i := range st.Subscriptions {
+		if st.Subscriptions[i].URL == subURL {
+			targetID = st.Subscriptions[i].ID
+			st.Subscriptions[i].Insecure = insecure
+			break
+		}
+	}
+	if targetID == "" {
+		if len(st.Subscriptions) == 0 {
+			bTrue := true
+			targetID = "sub-default"
+			st.Subscriptions = []SubProfile{{
+				ID:       targetID,
+				Name:     deriveSubName(subURL, 1),
+				URL:      subURL,
+				Insecure: insecure,
+				Enabled:  &bTrue,
+			}}
+		} else {
+			targetID = st.Subscriptions[0].ID
+			st.Subscriptions[0].URL = subURL
+			st.Subscriptions[0].Insecure = insecure
+		}
+	}
+	sanitizePanelState(&st)
+	if err := saveState(st); err != nil {
+		return 0, err
+	}
+	return updateSubscriptionByID(targetID)
 }
 
 func subscriptionAutoUpdater() {
@@ -4779,19 +6087,30 @@ func subscriptionAutoUpdater() {
 
 	for range ticker.C {
 		st := loadState()
-		if st.AutoUpdateHours <= 0 || st.SubURL == "" {
-			continue
-		}
-		needUpdate := true
-		if st.LastSubUpdate != "" {
-			if last, err := time.ParseInLocation("2006-01-02 15:04", st.LastSubUpdate, time.Local); err == nil {
-				if time.Since(last) < time.Duration(st.AutoUpdateHours)*time.Hour {
-					needUpdate = false
+		updatedAny := false
+		for _, sub := range st.Subscriptions {
+			if !sub.IsEnabled() || sub.AutoUpdateHours <= 0 || strings.TrimSpace(sub.URL) == "" {
+				continue
+			}
+			needUpdate := true
+			if sub.LastUpdate != "" {
+				if last, err := time.ParseInLocation("2006-01-02 15:04", sub.LastUpdate, time.Local); err == nil {
+					if time.Since(last) < time.Duration(sub.AutoUpdateHours)*time.Hour {
+						needUpdate = false
+					}
+				}
+			}
+			if needUpdate {
+				if count, err := updateSubscriptionByID(sub.ID); err == nil && count > 0 {
+					updatedAny = true
 				}
 			}
 		}
-		if needUpdate {
-			if count, err := updateSubscription(st.SubURL, st.SubInsecure); err == nil && count > 0 {
+		if updatedAny {
+			engineMu.Lock()
+			active := engineActive
+			engineMu.Unlock()
+			if active {
 				_ = restartProxyEngine()
 			}
 		}
@@ -4857,10 +6176,48 @@ func measureHysteriaLatency(n NodeProfile, dialer *net.Dialer) int {
 	return -1
 }
 
+func measureWireGuardLatency(n NodeProfile, dialer *net.Dialer) int {
+	target := net.JoinHostPort(n.Address, strconv.Itoa(n.Port))
+	start := time.Now()
+
+	uConn, err := dialer.Dial("udp", target)
+	if err != nil {
+		return -1
+	}
+	defer uConn.Close()
+
+	dialMs := int(time.Since(start).Milliseconds())
+	if dialMs < 1 {
+		dialMs = 1
+	}
+
+	// Send a lightweight WireGuard Initiation header check (type 1, 148 bytes)
+	// strictly to detect ICMP Port Unreachable vs reachable endpoint.
+	probe := make([]byte, 148)
+	probe[0] = 0x01
+	_ = uConn.SetDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := uConn.Write(probe); err != nil {
+		return -1
+	}
+
+	buf := make([]byte, 256)
+	_, readErr := uConn.Read(buf)
+	if readErr != nil {
+		msg := strings.ToLower(readErr.Error())
+		if strings.Contains(msg, "connection refused") || strings.Contains(msg, "port unreachable") {
+			return -1
+		}
+	}
+	return dialMs
+}
+
 func measureNodeLatency(n NodeProfile) int {
 	dialer := directDialer(4 * time.Second)
 	if n.Protocol == "hysteria2" || n.Protocol == "hysteria" {
 		return measureHysteriaLatency(n, dialer)
+	}
+	if n.Protocol == "wireguard" {
+		return measureWireGuardLatency(n, dialer)
 	}
 
 	target := net.JoinHostPort(n.Address, strconv.Itoa(n.Port))
@@ -4909,23 +6266,24 @@ func pingNodes(targetID string, selectFastest bool) {
 	}
 
 	var wg sync.WaitGroup
+	var resMu sync.Mutex
 	sem := make(chan struct{}, 6)
-	results := make([]int, len(st.Nodes))
-	for i := range st.Nodes {
-		results[i] = st.Nodes[i].LatencyMs
-	}
+	latByID := map[string]int{}
 
-	for i, n := range st.Nodes {
+	for _, n := range st.Nodes {
 		if targetID != "" && n.ID != targetID {
 			continue
 		}
 		wg.Add(1)
-		go func(idx int, node NodeProfile) {
+		go func(node NodeProfile) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[idx] = measureNodeLatency(node)
-		}(i, n)
+			ms := measureNodeLatency(node)
+			resMu.Lock()
+			latByID[node.ID] = ms
+			resMu.Unlock()
+		}(n)
 	}
 	wg.Wait()
 
@@ -4933,8 +6291,8 @@ func pingNodes(targetID string, selectFastest bool) {
 	bestID := ""
 	bestMs := 999999
 	for i := range st.Nodes {
-		if i < len(results) {
-			st.Nodes[i].LatencyMs = results[i]
+		if ms, ok := latByID[st.Nodes[i].ID]; ok {
+			st.Nodes[i].LatencyMs = ms
 		}
 		if st.Nodes[i].LatencyMs > 0 && st.Nodes[i].LatencyMs < bestMs {
 			bestMs = st.Nodes[i].LatencyMs
@@ -5073,6 +6431,7 @@ func buildWebMux() *http.ServeMux {
 			"sub_insecure":          st.SubInsecure,
 			"auto_update_hours":     st.AutoUpdateHours,
 			"last_sub_update":       st.LastSubUpdate,
+			"subscriptions":         st.Subscriptions,
 			"app_filter_mode":       st.AppFilterMode,
 			"selected_uids":         st.SelectedUIDs,
 			"localhost_proxy":       st.LocalhostProxy,
@@ -5561,39 +6920,331 @@ func buildWebMux() *http.ServeMux {
 	})
 
 	mux.HandleFunc("/api/sub", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			st := loadState()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"subscriptions": st.Subscriptions,
+			})
+			return
+		}
 		if r.Method != http.MethodPost {
-			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
 			return
 		}
 		var req struct {
+			Action          string `json:"action"` // "", "add", "create", "edit", "update", "fetch", "sync", "refresh", "toggle", "delete", "remove"
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			URL             string `json:"url"`
 			SubURL          string `json:"sub_url"`
 			AutoUpdateHours int    `json:"auto_update_hours"`
-			SubInsecure     bool   `json:"sub_insecure"`
+			Insecure        *bool  `json:"insecure,omitempty"`
+			SubInsecure     *bool  `json:"sub_insecure,omitempty"`
+			Enabled         *bool  `json:"enabled,omitempty"`
 			FetchNow        bool   `json:"fetch_now"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
-		st := loadState()
-		st.SubURL = strings.TrimSpace(req.SubURL)
-		st.AutoUpdateHours = req.AutoUpdateHours
-		st.SubInsecure = req.SubInsecure
-		_ = saveState(st)
 
-		w.Header().Set("Content-Type", "application/json")
-		if req.FetchNow {
-			count, err := updateSubscription(st.SubURL, st.SubInsecure)
+		subURL := strings.TrimSpace(req.URL)
+		if subURL == "" {
+			subURL = strings.TrimSpace(req.SubURL)
+		}
+		insecureVal := false
+		hasInsecure := false
+		if req.Insecure != nil {
+			insecureVal = *req.Insecure
+			hasInsecure = true
+		} else if req.SubInsecure != nil {
+			insecureVal = *req.SubInsecure
+			hasInsecure = true
+		}
+
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		st := loadState()
+
+		restartIfActive := func() {
+			engineMu.Lock()
+			active := engineActive
+			engineMu.Unlock()
+			if active {
+				_ = restartProxyEngine()
+			}
+		}
+
+		switch action {
+		case "":
+			// Backwards-compatible single-sub save/fetch endpoint
+			if subURL == "" {
+				if len(st.Subscriptions) > 0 {
+					targetID := st.Subscriptions[0].ID
+					var kept []NodeProfile
+					activeDeleted := false
+					for _, n := range st.Nodes {
+						if n.SubID == targetID || (n.Group == "sub" && n.SubID == "") {
+							if n.ID == st.ActiveNode {
+								activeDeleted = true
+							}
+							continue
+						}
+						kept = append(kept, n)
+					}
+					st.Nodes = kept
+					st.Subscriptions = st.Subscriptions[1:]
+					if len(st.Subscriptions) == 0 {
+						st.SubURL = ""
+						st.SubInsecure = false
+						st.AutoUpdateHours = 0
+						st.LastSubUpdate = ""
+					}
+					if activeDeleted {
+						st.ActiveNode = ""
+						if len(st.Nodes) > 0 {
+							st.ActiveNode = st.Nodes[0].ID
+						}
+					}
+					sanitizePanelState(&st)
+					_ = saveState(st)
+					if activeDeleted {
+						restartIfActive()
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "subscriptions": st.Subscriptions})
+				return
+			}
+			var targetID string
+			if len(st.Subscriptions) == 0 {
+				bTrue := true
+				targetID = fmt.Sprintf("sub-%d", time.Now().UnixNano())
+				st.Subscriptions = []SubProfile{{
+					ID:              targetID,
+					Name:            deriveSubName(subURL, 1),
+					URL:             subURL,
+					Insecure:        insecureVal,
+					AutoUpdateHours: req.AutoUpdateHours,
+					Enabled:         &bTrue,
+				}}
+			} else {
+				targetID = st.Subscriptions[0].ID
+				st.Subscriptions[0].URL = subURL
+				if strings.TrimSpace(req.Name) != "" {
+					st.Subscriptions[0].Name = strings.TrimSpace(req.Name)
+				}
+				st.Subscriptions[0].AutoUpdateHours = req.AutoUpdateHours
+				if hasInsecure {
+					st.Subscriptions[0].Insecure = insecureVal
+				}
+			}
+			sanitizePanelState(&st)
+			_ = saveState(st)
+			if req.FetchNow {
+				count, err := updateSubscriptionByID(targetID)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+					return
+				}
+				restartIfActive()
+				stUpdated := loadState()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "imported": count, "subscriptions": stUpdated.Subscriptions})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "subscriptions": st.Subscriptions})
+
+		case "add", "create":
+			if subURL == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "subscription URL is required"})
+				return
+			}
+			bTrue := true
+			enabledPtr := &bTrue
+			if req.Enabled != nil {
+				v := *req.Enabled
+				enabledPtr = &v
+			}
+			newID := nextNodeID("subfeed")
+			subName := strings.TrimSpace(req.Name)
+			if subName == "" {
+				subName = deriveSubName(subURL, len(st.Subscriptions)+1)
+			}
+			newSub := SubProfile{
+				ID:              newID,
+				Name:            subName,
+				URL:             subURL,
+				Insecure:        insecureVal,
+				AutoUpdateHours: req.AutoUpdateHours,
+				Enabled:         enabledPtr,
+			}
+			st.Subscriptions = append(st.Subscriptions, newSub)
+			sanitizePanelState(&st)
+			if err := saveState(st); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
+			if req.FetchNow {
+				count, err := updateSubscriptionByID(newID)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "id": newID})
+					return
+				}
+				restartIfActive()
+				stUpdated := loadState()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "id": newID, "imported": count, "subscriptions": stUpdated.Subscriptions})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "id": newID, "subscriptions": st.Subscriptions})
+
+		case "edit", "update":
+			foundIdx := -1
+			for i := range st.Subscriptions {
+				if st.Subscriptions[i].ID == req.ID {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx == -1 {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "subscription not found"})
+				return
+			}
+			if subURL != "" {
+				st.Subscriptions[foundIdx].URL = subURL
+			}
+			if strings.TrimSpace(req.Name) != "" {
+				st.Subscriptions[foundIdx].Name = strings.TrimSpace(req.Name)
+			}
+			st.Subscriptions[foundIdx].AutoUpdateHours = req.AutoUpdateHours
+			if hasInsecure {
+				st.Subscriptions[foundIdx].Insecure = insecureVal
+			}
+			if req.Enabled != nil {
+				v := *req.Enabled
+				st.Subscriptions[foundIdx].Enabled = &v
+			}
+			sanitizePanelState(&st)
+			_ = saveState(st)
+			if req.FetchNow {
+				count, err := updateSubscriptionByID(req.ID)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+					return
+				}
+				restartIfActive()
+				stUpdated := loadState()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "imported": count, "subscriptions": stUpdated.Subscriptions})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "subscriptions": st.Subscriptions})
+
+		case "toggle":
+			foundIdx := -1
+			for i := range st.Subscriptions {
+				if st.Subscriptions[i].ID == req.ID {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx == -1 {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "subscription not found"})
+				return
+			}
+			nextVal := !st.Subscriptions[foundIdx].IsEnabled()
+			if req.Enabled != nil {
+				nextVal = *req.Enabled
+			}
+			st.Subscriptions[foundIdx].Enabled = &nextVal
+			sanitizePanelState(&st)
+			_ = saveState(st)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "subscriptions": st.Subscriptions})
+
+		case "fetch", "sync", "refresh":
+			if strings.TrimSpace(req.ID) != "" {
+				count, err := updateSubscriptionByID(strings.TrimSpace(req.ID))
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+					return
+				}
+				restartIfActive()
+				stUpdated := loadState()
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "imported": count, "subscriptions": stUpdated.Subscriptions})
+				return
+			}
+			total, errs, err := updateAllSubscriptions()
 			if err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 				return
 			}
-			_ = restartProxyEngine()
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "imported": count})
-			return
+			restartIfActive()
+			stUpdated := loadState()
+			resp := map[string]interface{}{"status": "ok", "imported": total, "subscriptions": stUpdated.Subscriptions}
+			if len(errs) > 0 {
+				resp["warnings"] = errs
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+
+		case "delete", "remove":
+			foundIdx := -1
+			for i := range st.Subscriptions {
+				if st.Subscriptions[i].ID == req.ID {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx == -1 {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "subscription not found"})
+				return
+			}
+			isPrimary := foundIdx == 0
+			st.Subscriptions = append(st.Subscriptions[:foundIdx], st.Subscriptions[foundIdx+1:]...)
+			var kept []NodeProfile
+			activeDeleted := false
+			for _, n := range st.Nodes {
+				belongs := (n.SubID == req.ID) || (n.Group == "sub" && n.SubID == "" && isPrimary)
+				if belongs {
+					if n.ID == st.ActiveNode {
+						activeDeleted = true
+					}
+					continue
+				}
+				kept = append(kept, n)
+			}
+			st.Nodes = kept
+			if len(st.Subscriptions) == 0 {
+				// Clear legacy fields before sanitizePanelState so it does not re-migrate the deleted sub
+				st.SubURL = ""
+				st.SubInsecure = false
+				st.AutoUpdateHours = 0
+				st.LastSubUpdate = ""
+			}
+			if activeDeleted {
+				st.ActiveNode = ""
+				if len(st.Nodes) > 0 {
+					st.ActiveNode = st.Nodes[0].ID
+				}
+			}
+			sanitizePanelState(&st)
+			_ = saveState(st)
+			if activeDeleted {
+				restartIfActive()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "subscriptions": st.Subscriptions})
+
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("unsupported subscription action %q", req.Action)})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
 	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
@@ -5670,17 +7321,34 @@ func buildWebMux() *http.ServeMux {
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "uri": uri})
 			return
 		case "import":
-			node, err := parseShareURI(req.URI, "manual")
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-				return
+			rawTrim := strings.TrimSpace(req.URI)
+			var importedNodes []NodeProfile
+			var parseErr error
+			if strings.Contains(rawTrim, "\n") || strings.HasPrefix(rawTrim, "[") || strings.Contains(rawTrim, "\"outbounds\"") {
+				if multi, err := parseNodesFromText([]byte(rawTrim), "manual", ""); err == nil && len(multi) > 0 {
+					importedNodes = multi
+				}
 			}
-			st.Nodes = append(st.Nodes, node)
-			st.ActiveNode = node.ID
+			if len(importedNodes) == 0 {
+				var single NodeProfile
+				single, parseErr = parseShareURI(req.URI, "manual")
+				if parseErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": parseErr.Error()})
+					return
+				}
+				importedNodes = []NodeProfile{single}
+			}
+			st.Nodes = append(st.Nodes, importedNodes...)
+			st.ActiveNode = importedNodes[0].ID
+			sanitizePanelState(&st)
 			_ = saveState(st)
-			log.Printf("[passwall-droid] imported manual node: %s (%s:%d)", node.Name, node.Address, node.Port)
+			for _, node := range importedNodes {
+				log.Printf("[passwall-droid] imported manual node: %s (%s:%d)", node.Name, node.Address, node.Port)
+			}
 			_ = restartProxyEngine()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "imported": len(importedNodes)})
+			return
 		case "create", "add":
 			var node NodeProfile
 			if strings.TrimSpace(req.URI) != "" {
@@ -5696,7 +7364,7 @@ func buildWebMux() *http.ServeMux {
 				}
 			} else if req.Outbound != nil {
 				node = NodeProfile{
-					ID:       fmt.Sprintf("manual-%d", time.Now().UnixNano()),
+					ID:       nextNodeID("manual"),
 					Name:     strings.TrimSpace(req.Name),
 					Group:    "manual",
 					Protocol: normalizeNodeProtocol(req.Protocol),
@@ -5716,7 +7384,7 @@ func buildWebMux() *http.ServeMux {
 				}
 			} else {
 				node = NodeProfile{
-					ID:    fmt.Sprintf("manual-%d", time.Now().UnixNano()),
+					ID:    nextNodeID("manual"),
 					Group: "manual",
 				}
 				if err := applyNodeEditRequest(&node, req); err != nil {
@@ -5729,6 +7397,7 @@ func buildWebMux() *http.ServeMux {
 			if req.Activate || st.ActiveNode == "" {
 				st.ActiveNode = node.ID
 			}
+			sanitizePanelState(&st)
 			_ = saveState(st)
 			log.Printf("[passwall-droid] created manual node: %s (%s, %s:%d)", node.Name, node.Protocol, node.Address, node.Port)
 			engineMu.Lock()
@@ -5761,6 +7430,7 @@ func buildWebMux() *http.ServeMux {
 					return
 				}
 				parsed.ID = st.Nodes[foundIdx].ID
+				parsed.SubID = st.Nodes[foundIdx].SubID
 				if strings.TrimSpace(req.Name) != "" {
 					parsed.Name = strings.TrimSpace(req.Name)
 				}
@@ -5797,6 +7467,7 @@ func buildWebMux() *http.ServeMux {
 				updateNodeOutboundAddressAndPort(&st.Nodes[foundIdx], strings.TrimSpace(req.Address), req.Port, strings.TrimSpace(req.SNI))
 			}
 
+			sanitizePanelState(&st)
 			_ = saveState(st)
 			log.Printf("[passwall-droid] updated node: %s (%s, %s:%d)", st.Nodes[foundIdx].ID, st.Nodes[foundIdx].Name, st.Nodes[foundIdx].Address, st.Nodes[foundIdx].Port)
 			if st.ActiveNode == req.ID {
@@ -5823,6 +7494,7 @@ func buildWebMux() *http.ServeMux {
 			if st.ActiveNode == req.ID {
 				st.ActiveNode = ""
 			}
+			sanitizePanelState(&st)
 			_ = saveState(st)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -6343,27 +8015,43 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
 </div>
 
 <div id="p-nodes" class="card hidden">
-  <div class="title" style="font-size:13px;margin-bottom:6px">Subscription URL (Direct WAN Fetch)</div>
-  <input id="subUrlInput" type="text" placeholder="https://example.com/sub/...">
-  <div class="row" style="margin-bottom:8px">
-    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
-      <input id="subInsecureChk" type="checkbox" style="width:auto;margin:0"> Ignore SSL / TLS certificate errors
-    </label>
+  <div class="header" style="margin-bottom:6px">
+    <div class="title" style="font-size:13px">Subscriptions (Direct WAN Fetch)</div>
+    <button id="btnUpdateAllSubs" class="btn-blue btn-sm" type="button" onclick="updateAllSubs()">Update All</button>
   </div>
-  <div class="row" style="margin-bottom:10px">
-    <select id="subAutoSel" style="width:auto;margin:0;flex:1;height:32px">
-      <option value="0">Auto-Update: Off</option>
-      <option value="6">Every 6 Hours</option>
-      <option value="12">Every 12 Hours</option>
-      <option value="24">Every 24 Hours</option>
-    </select>
-    <button class="btn-blue" onclick="saveSub(true)">Update Sub</button>
-    <button onclick="saveSub(false)">Save</button>
+  <div class="section-box" style="margin-bottom:8px">
+    <input type="hidden" id="subEditId" value="">
+    <div id="subFormTitle" style="font-size:12px;font-weight:700;color:#cbd5e1;margin-bottom:6px">Add Subscription</div>
+    <div class="field-grid">
+      <div>
+        <input id="subNameInput" type="text" placeholder="Name (optional, e.g. Primary)">
+      </div>
+      <div>
+        <select id="subAutoSel" style="margin-bottom:8px">
+          <option value="0">Auto-Update: Off</option>
+          <option value="6">Every 6 Hours</option>
+          <option value="12">Every 12 Hours</option>
+          <option value="24">Every 24 Hours</option>
+        </select>
+      </div>
+    </div>
+    <input id="subUrlInput" type="text" placeholder="https://example.com/sub/...">
+    <div class="row" style="margin-bottom:8px">
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+        <input id="subInsecureChk" type="checkbox" style="width:auto;margin:0"> Ignore SSL / TLS certificate errors
+      </label>
+    </div>
+    <div class="row">
+      <button id="btnSaveSubFetch" class="btn-blue" style="flex:2" type="button" onclick="saveSub(true)">Add &amp; Fetch</button>
+      <button id="btnSaveSubOnly" style="flex:1" type="button" onclick="saveSub(false)">Save</button>
+      <button id="btnCancelSubEdit" class="btn-sm hidden" type="button" onclick="resetSubForm()">Cancel</button>
+    </div>
   </div>
-  <div class="meta" id="subMeta">Last updated: Never</div>
+  <div id="subList" style="margin-bottom:8px"></div>
+  <div class="meta" id="subMeta">No subscriptions configured</div>
 
-  <div class="title" style="font-size:13px;margin:10px 0 6px">Manual URI Import</div>
-  <input id="uriInput" type="text" placeholder="vless:// | trojan:// | vmess:// | ss:// | hysteria2:// | hy2://">
+  <div class="title" style="font-size:13px;margin:10px 0 6px">Manual Import (URI / WireGuard .conf / Xray JSON)</div>
+  <textarea id="uriInput" style="min-height:48px;height:48px" placeholder="vless:// | trojan:// | vmess:// | ss:// | hy2:// | wireguard:// | [Interface] ... | {&quot;protocol&quot;:&quot;wireguard&quot;,...}"></textarea>
   <button class="btn-green" style="width:100%;margin-bottom:12px" onclick="importURI()">Import &amp; Connect</button>
 
   <div id="vlessInsecureAlert" class="alert-warn hidden">
@@ -6638,6 +8326,7 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
             <option value="trojan">Trojan</option>
             <option value="shadowsocks">Shadowsocks</option>
             <option value="hysteria2">Hysteria2</option>
+            <option value="wireguard">WireGuard</option>
           </select>
         </div>
       </div>
@@ -6730,6 +8419,37 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
             </div>
           </div>
         </div>
+        <div id="editAuthWgRow" class="hidden">
+          <div class="field-lbl">Client Private Key (secretKey)</div>
+          <input id="editNodeWgSecretKey" type="text" placeholder="Base64 or hex private key">
+          <div class="field-lbl">Peer Public Key (publicKey)</div>
+          <input id="editNodeWgPublicKey" type="text" placeholder="Base64 or hex peer public key">
+          <div class="field-lbl">Local Interface Addresses (comma-separated CIDRs)</div>
+          <input id="editNodeWgAddress" type="text" placeholder="172.16.0.2/32, 2606:4700:110::2/128">
+          <div class="field-grid">
+            <div>
+              <div class="field-lbl">Pre-Shared Key (optional)</div>
+              <input id="editNodeWgPSK" type="text" placeholder="Optional PSK">
+            </div>
+            <div>
+              <div class="field-lbl">Reserved Bytes (optional)</div>
+              <input id="editNodeWgReserved" type="text" placeholder="e.g. 0,0,0 or 12,34,56">
+            </div>
+          </div>
+          <div class="field-grid">
+            <div>
+              <div class="field-lbl">MTU</div>
+              <input id="editNodeWgMTU" type="number" min="576" max="9000" placeholder="1280 or 1420">
+            </div>
+            <div>
+              <div class="field-lbl">KeepAlive (sec, optional)</div>
+              <input id="editNodeWgKeepAlive" type="number" min="0" max="3600" placeholder="25">
+            </div>
+          </div>
+          <div class="field-lbl">Allowed IPs (comma-separated, optional)</div>
+          <input id="editNodeWgAllowedIPs" type="text" placeholder="0.0.0.0/0, ::/0">
+          <label class="chk-inline"><input id="editNodeWgNoKernelTun" type="checkbox" checked> <span>Use Userspace Netstack (noKernelTun - recommended on Android)</span></label>
+        </div>
       </div>
 
       <div id="editSecTransport" class="section-box" style="margin-bottom:8px">
@@ -6802,16 +8522,17 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
             <input id="editNodeKcpSeed" type="text" placeholder="Optional seed">
           </div>
         </div>
-        <div style="margin-top:6px">
-          <div class="field-lbl">Outbound Domain Strategy (sockopt)</div>
-          <select id="editNodeDomainStrategy">
-            <option value="">Auto (Default)</option>
-            <option value="AsIs">AsIs</option>
-            <option value="UseIP">UseIP (IPv4 &amp; IPv6)</option>
-            <option value="UseIPv4">UseIPv4</option>
-            <option value="UseIPv6">UseIPv6</option>
-          </select>
-        </div>
+      </div>
+
+      <div class="section-box" style="margin-bottom:8px">
+        <div class="field-lbl">Outbound Domain Strategy (sockopt)</div>
+        <select id="editNodeDomainStrategy" style="margin-bottom:0">
+          <option value="">Auto (Default)</option>
+          <option value="AsIs">AsIs</option>
+          <option value="UseIP">UseIP (IPv4 &amp; IPv6)</option>
+          <option value="UseIPv4">UseIPv4</option>
+          <option value="UseIPv6">UseIPv6</option>
+        </select>
       </div>
 
       <div id="editSecSecurity" class="section-box" style="margin-bottom:8px">
@@ -6890,8 +8611,8 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
     </div>
 
     <div id="editPaneUri" class="hidden">
-      <div class="field-lbl">Import / Replace from Share URI</div>
-      <input id="editNodeURI" type="text" placeholder="vless://... | trojan://... | vmess://... | ss://... | hy2://...">
+      <div class="field-lbl">Import / Replace from Share URI, WireGuard .conf, or JSON</div>
+      <textarea id="editNodeURI" style="min-height:90px" placeholder="vless://... | trojan://... | vmess://... | ss://... | hy2://... | wireguard://... | [Interface] ..."></textarea>
       <div class="row" style="margin-bottom:12px">
         <button class="btn-blue btn-sm" type="button" onclick="loadEditURIIntoForm()">Parse URI into Editor</button>
       </div>
@@ -6914,6 +8635,7 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
 <script>
 var cachedApps = [];
 var cachedNodes = [];
+var cachedSubs = [];
 var selectedUIDMap = {};
 var subInitialized = false;
 var dnsInitialized = false;
@@ -7333,7 +9055,7 @@ function refreshStatus() {
     var b = document.getElementById("statusBadge");
     b.innerHTML = d.running ? "RUNNING" : "STOPPED";
     b.className = d.running ? "badge on" : "badge off";
-    document.getElementById("modVerBadge").innerHTML = esc(d.module_version || "v1.2.1");
+    document.getElementById("modVerBadge").innerHTML = esc(d.module_version || "v1.2.7");
     document.getElementById("metaLine").innerHTML =
       "Xray: " + esc(d.xray_version || "Unknown") + " | Netfilter: " + esc(d.net_mode) + " | PID: " + d.daemon_pid;
 
@@ -7417,22 +9139,58 @@ function refreshStatus() {
       var m = modes[i];
       document.getElementById("mode-" + m).className = (d.proxy_mode === m) ? "btn-active" : "";
     }
-    if (!subInitialized) {
-      document.getElementById("subUrlInput").value = d.sub_url || "";
-      document.getElementById("subAutoSel").value = String(d.auto_update_hours || 0);
-      document.getElementById("subInsecureChk").checked = !!d.sub_insecure;
-      subInitialized = true;
-    }
     if (!dnsInitialized && d.dns) {
       applyDNSUI(d.dns);
       dnsInitialized = true;
     }
-    document.getElementById("subMeta").innerHTML =
-      "Last updated: " + (d.last_sub_update || "Never");
+    cachedSubs = d.subscriptions || [];
+    renderSubs(cachedSubs);
+    var totalSubNodes = 0;
+    for (var si = 0; si < cachedSubs.length; si++) {
+      totalSubNodes += (cachedSubs[si].node_count || 0);
+    }
+    var metaEl = document.getElementById("subMeta");
+    if (metaEl) {
+      if (cachedSubs.length > 0) {
+        metaEl.innerHTML = "Subscriptions: " + cachedSubs.length + " (" + totalSubNodes + " nodes) | Last updated: " + esc(d.last_sub_update || "Never");
+      } else {
+        metaEl.innerHTML = "No subscriptions configured | Last updated: " + esc(d.last_sub_update || "Never");
+      }
+    }
 
     cachedNodes = d.nodes || [];
     renderNodes(d.nodes || [], d.active_node || "");
   });
+}
+
+function renderSubs(subs) {
+  var box = document.getElementById("subList");
+  if (!box) return;
+  if (!subs || !subs.length) {
+    box.innerHTML = "";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < subs.length; i++) {
+    var s = subs[i];
+    var enabled = (s.enabled !== false);
+    var autoTxt = (s.auto_update_hours > 0) ? ("Every " + s.auto_update_hours + "h") : "Manual";
+    var cnt = s.node_count || 0;
+    html += '<div class="node-item" style="' + (enabled ? '' : 'opacity:0.65;') + '">' +
+      '<div class="node-info"><b>' + esc(s.name || 'Sub') + '</b> ' +
+      '<span class="badge-ver">' + cnt + ' nodes</span> ' +
+      '<span class="badge-ver">' + esc(autoTxt) + '</span>' +
+      (enabled ? '' : ' <span class="badge-ver" style="background:#7f1d1d;color:#fca5a5">Disabled</span>') +
+      '<div class="node-sub">' + esc(s.url) + '</div>' +
+      '<div class="node-sub">Last update: ' + esc(s.last_update || 'Never') + '</div></div>' +
+      '<div class="row">' +
+      '<button class="btn-blue btn-sm" type="button" onclick="fetchSub(\'' + escAttr(s.id) + '\')">Update</button>' +
+      '<button class="btn-sm" type="button" onclick="editSub(\'' + escAttr(s.id) + '\')">Edit</button>' +
+      '<button class="btn-sm" type="button" onclick="toggleSub(\'' + escAttr(s.id) + '\')">' + (enabled ? 'Disable' : 'Enable') + '</button>' +
+      '<button class="btn-red btn-sm" type="button" onclick="deleteSub(\'' + escAttr(s.id) + '\')">X</button>' +
+      '</div></div>';
+  }
+  box.innerHTML = html;
 }
 
 function renderNodes(nodes, activeId) {
@@ -7440,6 +9198,10 @@ function renderNodes(nodes, activeId) {
   if (!nodes.length) {
     box.innerHTML = '<div class="meta" style="color:#f59e0b;padding:6px 0;">⚠ No proxy nodes imported. Foreign sites (e.g. Google) require an active node to bypass censorship.</div>';
     return;
+  }
+  var subNameMap = {};
+  for (var si = 0; si < cachedSubs.length; si++) {
+    subNameMap[cachedSubs[si].id] = cachedSubs[si].name;
   }
   var html = "";
   if (!activeId) {
@@ -7455,9 +9217,10 @@ function renderNodes(nodes, activeId) {
     } else if (n.latency_ms < 0) {
       latHtml = '<span class="lat lat-err">Timeout</span>';
     }
+    var srcLbl = n.sub_id ? (subNameMap[n.sub_id] || 'sub') : (n.group || 'manual');
     html += '<div class="node-item' + (sel ? ' selected' : '') + '">' +
       '<div class="node-info"><b>' + esc(n.name) + '</b><div class="node-sub">' +
-      esc(n.protocol.toUpperCase()) + ' (' + esc(n.group || 'manual') + ') - ' + esc(n.address) + ':' + n.port + '</div></div>' +
+      esc(n.protocol.toUpperCase()) + ' (' + esc(srcLbl) + ') - ' + esc(n.address) + ':' + n.port + '</div></div>' +
       '<div class="row">' + latHtml +
       '<button class="btn-sm" onclick="pingOne(\'' + escAttr(n.id) + '\')">Ping</button>' +
       '<button class="btn-blue btn-sm" onclick="openEditNode(\'' + escAttr(n.id) + '\')">Edit</button>' +
@@ -7502,19 +9265,149 @@ function setMode(mode) {
   });
 }
 
+function resetSubForm() {
+  var idEl = document.getElementById("subEditId");
+  if (idEl) idEl.value = "";
+  var nameEl = document.getElementById("subNameInput");
+  if (nameEl) nameEl.value = "";
+  var urlEl = document.getElementById("subUrlInput");
+  if (urlEl) urlEl.value = "";
+  var hrsEl = document.getElementById("subAutoSel");
+  if (hrsEl) hrsEl.value = "0";
+  var insEl = document.getElementById("subInsecureChk");
+  if (insEl) insEl.checked = false;
+  var titleEl = document.getElementById("subFormTitle");
+  if (titleEl) titleEl.innerHTML = "Add Subscription";
+  var btnFetch = document.getElementById("btnSaveSubFetch");
+  if (btnFetch) btnFetch.innerHTML = "Add &amp; Fetch";
+  var btnSave = document.getElementById("btnSaveSubOnly");
+  if (btnSave) btnSave.innerHTML = "Save";
+  var btnCancel = document.getElementById("btnCancelSubEdit");
+  if (btnCancel) btnCancel.className = "btn-sm hidden";
+}
+
+function editSub(id) {
+  var s = null;
+  for (var i = 0; i < cachedSubs.length; i++) {
+    if (cachedSubs[i].id === id) { s = cachedSubs[i]; break; }
+  }
+  if (!s) return;
+  document.getElementById("subEditId").value = s.id || "";
+  document.getElementById("subNameInput").value = s.name || "";
+  document.getElementById("subUrlInput").value = s.url || "";
+  document.getElementById("subAutoSel").value = String(s.auto_update_hours || 0);
+  document.getElementById("subInsecureChk").checked = !!s.insecure;
+  var titleEl = document.getElementById("subFormTitle");
+  if (titleEl) titleEl.innerHTML = "Edit Subscription";
+  var btnFetch = document.getElementById("btnSaveSubFetch");
+  if (btnFetch) btnFetch.innerHTML = "Save &amp; Fetch";
+  var btnSave = document.getElementById("btnSaveSubOnly");
+  if (btnSave) btnSave.innerHTML = "Save Changes";
+  var btnCancel = document.getElementById("btnCancelSubEdit");
+  if (btnCancel) btnCancel.className = "btn-sm";
+}
+
 function saveSub(fetchNow) {
-  var u = document.getElementById("subUrlInput").value;
+  var editId = document.getElementById("subEditId") ? document.getElementById("subEditId").value : "";
+  var nameVal = document.getElementById("subNameInput") ? document.getElementById("subNameInput").value.trim() : "";
+  var u = document.getElementById("subUrlInput").value.trim();
+  if (!u) {
+    showMsg("Enter a subscription URL first.");
+    return;
+  }
   var hrs = parseInt(document.getElementById("subAutoSel").value, 10) || 0;
   var insecure = document.getElementById("subInsecureChk").checked;
   if (fetchNow) { showMsg("Fetching subscription over direct WAN..."); }
-  req("POST", "/api/sub", {sub_url: u, auto_update_hours: hrs, sub_insecure: insecure, fetch_now: fetchNow}, function(code, text) {
+  var payload = {
+    action: editId ? "edit" : "add",
+    id: editId,
+    name: nameVal,
+    url: u,
+    sub_url: u,
+    auto_update_hours: hrs,
+    insecure: insecure,
+    sub_insecure: insecure,
+    fetch_now: !!fetchNow
+  };
+  req("POST", "/api/sub", payload, function(code, text) {
     if (code === 200) {
       var res = JSON.parse(text);
-      showMsg(fetchNow ? ("Imported " + res.imported + " subscription nodes.") : "Subscription settings saved.");
+      showMsg(fetchNow ? ("Imported " + res.imported + " subscription nodes.") : (editId ? "Subscription updated." : "Subscription added."));
+      resetSubForm();
       refreshStatus();
     } else {
-      var err = JSON.parse(text);
+      var err = {};
+      try { err = JSON.parse(text); } catch(e){}
+      if (err.id && document.getElementById("subEditId")) {
+        document.getElementById("subEditId").value = err.id;
+        var tEl = document.getElementById("subFormTitle");
+        if (tEl) tEl.innerHTML = "Edit Subscription";
+        var bF = document.getElementById("btnSaveSubFetch");
+        if (bF) bF.innerHTML = "Save &amp; Fetch";
+        var bC = document.getElementById("btnCancelSubEdit");
+        if (bC) bC.className = "btn-sm";
+      }
       showMsg("Sub error: " + (err.error || text));
+      refreshStatus();
+    }
+  });
+}
+
+function fetchSub(id) {
+  showMsg("Updating subscription over direct WAN...");
+  req("POST", "/api/sub", {action: "fetch", id: id}, function(code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      showMsg("Updated subscription (" + res.imported + " nodes). Active node preserved.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch(e){}
+      showMsg("Sub update error: " + (err.error || text));
+    }
+  });
+}
+
+function updateAllSubs() {
+  showMsg("Updating all enabled subscriptions over direct WAN...");
+  req("POST", "/api/sub", {action: "fetch", id: ""}, function(code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      var msg = "Updated all subscriptions (" + res.imported + " nodes).";
+      if (res.warnings && res.warnings.length) {
+        msg += " Warnings: " + res.warnings.join("; ");
+      }
+      showMsg(msg);
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch(e){}
+      showMsg("Sub update error: " + (err.error || text));
+    }
+  });
+}
+
+function toggleSub(id) {
+  req("POST", "/api/sub", {action: "toggle", id: id}, function(code, text) {
+    if (code === 200) {
+      refreshStatus();
+    } else {
+      showMsg("Error toggling subscription: " + text);
+    }
+  });
+}
+
+function deleteSub(id) {
+  if (!confirm("Delete this subscription and its imported nodes?")) return;
+  if (document.getElementById("subEditId") && document.getElementById("subEditId").value === id) {
+    resetSubForm();
+  }
+  req("POST", "/api/sub", {action: "delete", id: id}, function(code, text) {
+    if (code === 200) {
+      showMsg("Subscription deleted.");
+      refreshStatus();
+    } else {
+      showMsg("Error deleting subscription: " + text);
     }
   });
 }
@@ -7540,8 +9433,10 @@ function importURI() {
   if (!uri) { return; }
   req("POST", "/api/nodes", {action: "import", uri: uri}, function(code, text) {
     if (code === 200) {
+      var res = {};
+      try { res = JSON.parse(text); } catch(e){}
       document.getElementById("uriInput").value = "";
-      showMsg("Node imported and activated.");
+      showMsg((res && res.imported > 1) ? ("Imported " + res.imported + " nodes (first activated).") : "Node imported and activated.");
       refreshStatus();
     } else {
       var err = JSON.parse(text);
@@ -7759,6 +9654,7 @@ function normProtoUI(p) {
   var s = String(p || "vless").toLowerCase();
   if (s === "hysteria" || s === "hy2") return "hysteria2";
   if (s === "ss") return "shadowsocks";
+  if (s === "wg") return "wireguard";
   return s;
 }
 
@@ -7777,6 +9673,7 @@ function onEditProtocolChange() {
   var isTrojan = (proto === "trojan");
   var isSS = (proto === "shadowsocks");
   var isHy = (proto === "hysteria2");
+  var isWg = (proto === "wireguard");
 
   document.getElementById("editAuthUUIDRow").className = (isVless || isVmess) ? "" : "hidden";
   document.getElementById("editAuthVlessRow").className = isVless ? "field-grid" : "field-grid hidden";
@@ -7784,10 +9681,12 @@ function onEditProtocolChange() {
   document.getElementById("editAuthSSMethodRow").className = isSS ? "" : "hidden";
   document.getElementById("editAuthPasswordRow").className = (isTrojan || isSS || isHy) ? "" : "hidden";
   document.getElementById("editAuthHyRow").className = isHy ? "" : "hidden";
+  document.getElementById("editAuthWgRow").className = isWg ? "" : "hidden";
   document.getElementById("editPasswordLbl").innerHTML = isHy ? "Auth Password / Secret" : "Password";
 
-  document.getElementById("editSecTransport").className = isHy ? "section-box hidden" : "section-box";
-  document.getElementById("editSecTypeRow").className = isHy ? "hidden" : "";
+  document.getElementById("editSecTransport").className = (isHy || isWg) ? "section-box hidden" : "section-box";
+  document.getElementById("editSecSecurity").className = isWg ? "section-box hidden" : "section-box";
+  document.getElementById("editSecTypeRow").className = (isHy || isWg) ? "hidden" : "";
   if (isHy) {
     document.getElementById("editNodeSecurity").value = "tls";
   }
@@ -7797,7 +9696,7 @@ function onEditProtocolChange() {
 
 function onEditNetworkChange() {
   var proto = document.getElementById("editNodeProtocol").value;
-  if (proto === "hysteria2") return;
+  if (proto === "hysteria2" || proto === "wireguard") return;
   var net = document.getElementById("editNodeNetwork").value;
   var tcpHdr = document.getElementById("editNodeTcpHeaderType").value;
 
@@ -7838,7 +9737,7 @@ function populateEditModalFromNode(node, isNew) {
   setSelectOrAdd("editNodeProtocol", proto, "vless");
   document.getElementById("editNodeName").value = node.name || "";
   document.getElementById("editNodeAddress").value = node.address || "";
-  document.getElementById("editNodePort").value = node.port || (proto === "shadowsocks" ? 8388 : 443);
+  document.getElementById("editNodePort").value = node.port || (proto === "shadowsocks" ? 8388 : (proto === "wireguard" ? 51820 : 443));
   document.getElementById("editNodeURI").value = "";
   document.getElementById("editNodeExportURI").value = "";
 
@@ -7846,14 +9745,42 @@ function populateEditModalFromNode(node, isNew) {
   var vnext0 = (stg.vnext && stg.vnext[0]) ? stg.vnext[0] : null;
   var user0 = (vnext0 && vnext0.users && vnext0.users[0]) ? vnext0.users[0] : null;
   var srv0 = (stg.servers && stg.servers[0]) ? stg.servers[0] : null;
+  var peer0 = (stg.peers && stg.peers[0]) ? stg.peers[0] : null;
 
+  if (peer0 && peer0.endpoint) {
+    var ep = String(peer0.endpoint);
+    var colIdx = ep.lastIndexOf(":");
+    if (colIdx > 0) {
+      var epH = ep.substring(0, colIdx).replace(/^\[|\]$/g, "");
+      var epP = parseInt(ep.substring(colIdx + 1), 10);
+      if (!document.getElementById("editNodeAddress").value && epH) {
+        document.getElementById("editNodeAddress").value = epH;
+      }
+      if (!node.port && epP > 0) {
+        document.getElementById("editNodePort").value = epP;
+      }
+    }
+  }
   if (!document.getElementById("editNodeAddress").value) {
-    document.getElementById("editNodeAddress").value = (vnext0 && vnext0.address) || (srv0 && srv0.address) || stg.address || "";
+    document.getElementById("editNodeAddress").value = (vnext0 && vnext0.address) || (srv0 && srv0.address) || (typeof stg.address === "string" ? stg.address : "") || "";
   }
   if (!node.port) {
     var p = (vnext0 && vnext0.port) || (srv0 && srv0.port) || stg.port;
     if (p) document.getElementById("editNodePort").value = p;
   }
+
+  document.getElementById("editNodeWgSecretKey").value = stg.secretKey || "";
+  document.getElementById("editNodeWgPublicKey").value = (peer0 && peer0.publicKey) || "";
+  document.getElementById("editNodeWgPSK").value = (peer0 && peer0.preSharedKey) || "";
+  document.getElementById("editNodeWgAddress").value = (stg.address && stg.address.join) ? stg.address.join(", ") : "";
+  document.getElementById("editNodeWgAllowedIPs").value = (peer0 && peer0.allowedIPs && peer0.allowedIPs.join) ? peer0.allowedIPs.join(", ") : "";
+  var wgResVal = "";
+  if (stg.reserved && stg.reserved.join) { wgResVal = stg.reserved.join(","); }
+  else if (typeof stg.reserved === "string") { wgResVal = stg.reserved; }
+  document.getElementById("editNodeWgReserved").value = wgResVal;
+  document.getElementById("editNodeWgMTU").value = stg.mtu || "";
+  document.getElementById("editNodeWgKeepAlive").value = (peer0 && peer0.keepAlive) || "";
+  document.getElementById("editNodeWgNoKernelTun").checked = (stg.noKernelTun !== false);
 
   document.getElementById("editNodeUUID").value = (user0 && user0.id) || stg.id || "";
   setSelectOrAdd("editNodeFlow", (user0 && user0.flow) || stg.flow || "", "");
@@ -8002,8 +9929,27 @@ function collectEditFormPayload(actionName, targetId) {
     hy_down: document.getElementById("editNodeHyDown").value,
     obfs_type: document.getElementById("editNodeHyObfsType").value,
     obfs_password: document.getElementById("editNodeHyObfsPass").value,
+    wg_secret_key: document.getElementById("editNodeWgSecretKey").value.trim(),
+    wg_public_key: document.getElementById("editNodeWgPublicKey").value.trim(),
+    wg_pre_shared_key: document.getElementById("editNodeWgPSK").value.trim(),
+    wg_local_address: document.getElementById("editNodeWgAddress").value.trim(),
+    wg_allowed_ips: document.getElementById("editNodeWgAllowedIPs").value.trim(),
+    wg_reserved: document.getElementById("editNodeWgReserved").value.trim(),
+    wg_mtu: parseInt(document.getElementById("editNodeWgMTU").value, 10) || 0,
+    wg_keep_alive: parseInt(document.getElementById("editNodeWgKeepAlive").value, 10) || 0,
+    wg_no_kernel_tun: document.getElementById("editNodeWgNoKernelTun").checked,
     sockopt_domain_strategy: document.getElementById("editNodeDomainStrategy").value
   };
+}
+
+function parseSplitListJS(raw) {
+  var arr = String(raw || "").split(",");
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var s = arr[i].trim();
+    if (s) out.push(s);
+  }
+  return out;
 }
 
 function syncVisualToRawJSON() {
@@ -8024,11 +9970,37 @@ function syncVisualToRawJSON() {
     ob.settings = {servers: [{address: p.address, port: p.port, method: p.ss_method || "aes-256-gcm", password: p.password}]};
   } else if (p.protocol === "hysteria2") {
     ob.settings = {version: 2, address: p.address, port: p.port};
+  } else if (p.protocol === "wireguard") {
+    var epHost = (p.address && p.address.indexOf(":") !== -1 && p.address.charAt(0) !== "[") ? ("[" + p.address + "]") : p.address;
+    var wgPeer = {endpoint: epHost + ":" + p.port, publicKey: p.wg_public_key};
+    if (p.wg_pre_shared_key) wgPeer.preSharedKey = p.wg_pre_shared_key;
+    var wgAllowed = parseSplitListJS(p.wg_allowed_ips);
+    if (wgAllowed.length) wgPeer.allowedIPs = wgAllowed;
+    if (p.wg_keep_alive > 0) wgPeer.keepAlive = p.wg_keep_alive;
+    var wgSet = {secretKey: p.wg_secret_key, noKernelTun: !!p.wg_no_kernel_tun, peers: [wgPeer]};
+    var wgAddrs = parseSplitListJS(p.wg_local_address);
+    if (wgAddrs.length) wgSet.address = wgAddrs;
+    if (p.wg_mtu > 0) wgSet.mtu = p.wg_mtu;
+    if (p.wg_reserved) {
+      var resParts = parseSplitListJS(p.wg_reserved);
+      if (resParts.length === 3) {
+        wgSet.reserved = [parseInt(resParts[0], 10) || 0, parseInt(resParts[1], 10) || 0, parseInt(resParts[2], 10) || 0];
+      } else if (/^[0-9a-fA-F]{6}$/.test(p.wg_reserved)) {
+        wgSet.reserved = [
+          parseInt(p.wg_reserved.substring(0, 2), 16),
+          parseInt(p.wg_reserved.substring(2, 4), 16),
+          parseInt(p.wg_reserved.substring(4, 6), 16)
+        ];
+      }
+    }
+    ob.settings = wgSet;
   }
   var origSS = ob.streamSettings || {};
   var ss = {};
   if (origSS.sockopt) ss.sockopt = origSS.sockopt;
-  if (p.protocol === "hysteria2") {
+  if (p.protocol === "wireguard") {
+    if (ss.sockopt) { ob.streamSettings = ss; } else { delete ob.streamSettings; }
+  } else if (p.protocol === "hysteria2") {
     ss.network = "hysteria";
     ss.security = "tls";
     var alpnRaw = p.alpn ? p.alpn.split(",") : ["h3"];

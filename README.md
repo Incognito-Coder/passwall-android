@@ -22,8 +22,8 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
   - **Download Runtime Logs:** One-click download of full system and Xray logs as timestamped `.log` files directly from the dashboard.
   - **Battery & CPU Optimizations:** Tuned specifically for mobile endurance: 30s watchdog interval, sysctl write deduplication, in-memory state caching, Go GC tuning (`GOGC=80`, `GOMEMLIMIT=128MiB`), and Page Visibility API smart polling.
   - Dedicated **Geo Rules Settings** tab: toggle domestic bypass (Iran / China), ad-blocking (`geosite:category-ads-all`), configure custom Direct, Proxy, and Block domain & IP lists, inspect `geoip.dat` and `geosite.dat` status, and update geo assets on-the-fly over direct WAN.
-  - Import `vless://` (including `xhttp`, `ws`, `grpc`, `tls`, `reality`), `trojan://`, `vmess://`, `ss://`, and `hysteria2://` / `hy2://` links.
-  - Fetch Base64/plain subscription URLs over direct WAN (`SO_MARK 0x02000000`) with optional SSL/TLS certificate verification bypass and scheduled background auto-updates.
+  - Import `vless://` (including `xhttp`, `ws`, `grpc`, `tls`, `reality`), `trojan://`, `vmess://`, `ss://`, `hysteria2://` / `hy2://`, and `wireguard://` / `wg://` links, standard WireGuard `.conf` (`[Interface]` / `[Peer]`) profiles, or Xray JSON configs.
+  - Manage **multiple subscriptions** (plain/Base64/WireGuard/JSON feeds) with per-subscription enable toggles, direct WAN (`SO_MARK 0x02000000`) fetching, optional SSL/TLS bypass, scheduled auto-updates, and active node preservation on update (updating subscriptions never jumps back to the first node).
   - Concurrent TCP/TLS latency tester with one-tap **Fastest** node selection.
   - Per-app UID split tunneling (`Bypass Selected` or `Proxy Only Selected`) while keeping hotspot clients proxied.
 
@@ -71,19 +71,21 @@ Select your preferred traffic routing strategy:
 
 ---
 
-### 4. Nodes & Subscription Management (`Nodes & Sub` Tab)
-- **Adding a Subscription:**
-  1. Paste your subscription URL (HTTP/HTTPS Base64 format) into the **Subscription URL** field.
-  2. If using self-signed certificates or CDNs with certificate discrepancies, check **Ignore SSL / TLS certificate errors**.
-  3. Select an **Auto-Update** interval (`Every 6 Hours`, `Every 12 Hours`, `Every 24 Hours`, or `Off`).
-  4. Click **Update Sub** to fetch immediately over direct WAN (`SO_MARK 0x02000000`), or **Save** to store settings.
+### 4. Nodes & Multiple Subscriptions (`Nodes & Sub` Tab)
+- **Managing Multiple Subscriptions:**
+  1. Enter an optional **Name** and paste your subscription URL (Base64, plaintext URIs, WireGuard `.conf`, or Xray JSON) into the **Subscription URL** field.
+  2. Choose an **Auto-Update** interval (`Every 6 Hours`, `Every 12 Hours`, `Every 24 Hours`, or `Off`) and optionally check **Ignore SSL / TLS certificate errors**.
+  3. Click **Add / Save Sub** (or **Update Now**) to store or fetch immediately over direct WAN (`SO_MARK 0x02000000`). All enabled subscription hostnames/IPs are automatically bypassed by Xray's direct routing rules.
+  4. Use the subscription list to **Update** individual feeds, click **Update All** for all enabled subscriptions, **Enable / Disable**, **Edit**, or **Delete** feeds independently.
+  5. **Active Node Preservation:** Updating any subscription matches nodes by ID/credentials to retain latencies and keeps your currently selected active node (never jumping to node #1 unless that node was deleted from the feed).
 - **Manual Node Import:**
-  - Paste any supported sharing link into the **Manual URI Import** field and tap **Import & Connect**:
+  - Paste any supported sharing URI, WireGuard `.conf` (`[Interface]`/`[Peer]`), or Xray JSON outbound/config into **Manual URI / Config Import** and tap **Import & Connect**:
     - `vless://` (supports `reality`, `ws`, `xhttp`, `splithttp`, `grpc`, `tls`)
     - `trojan://`
     - `vmess://`
     - `ss://` (standard and legacy base64 formats)
     - `hysteria2://` / `hy2://`
+    - `wireguard://` / `wg://`, WireGuard `.conf` INI, and Xray JSON (`wireguard` with userspace `noKernelTun` enabled by default for Android compatibility, local addresses, peer public key, PSK, `reserved` bytes, MTU, and keepalive)
 - **Testing, Editing & Node Switching:**
   - Tap **Ping** next to any node to measure real-world round-trip time (ms).
   - Tap **Edit** to modify node parameters (Alias name, Server host/IP, Port, TLS/Reality SNI, or paste a new Share URI).
