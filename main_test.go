@@ -1513,12 +1513,12 @@ func TestInboundSniffingConfigured(t *testing.T) {
 		t.Errorf("expected sniffing enabled on socks-in, got %v", sniffS)
 	}
 
-	// Verify DNS server skipFallback is false
+	// Verify DNS server skipFallback is true so foreign queries never leak to direct DNS first
 	dnsCfg := cfg["dns"].(map[string]interface{})
 	servers := dnsCfg["servers"].([]interface{})
 	server0 := servers[0].(map[string]interface{})
-	if server0["skipFallback"] == true {
-		t.Errorf("expected skipFallback to be false for direct DNS server")
+	if server0["skipFallback"] != true {
+		t.Errorf("expected skipFallback to be true for direct DNS server, got %v", server0["skipFallback"])
 	}
 
 	// Verify domainStrategy is IPIfNonMatch
@@ -3548,17 +3548,22 @@ func TestPasswall2DirectAndRemoteQueryStrategies(t *testing.T) {
 		t.Errorf("mixed direct=UseIPv6 + remote=UseIPv4 must yield top-level queryStrategy UseIP, got %v", dnsCfg["queryStrategy"])
 	}
 	servers := dnsCfg["servers"].([]interface{})
+	if len(servers) != 2 {
+		t.Fatalf("expected strictly 2 DNS servers (direct scoped + remote finalQuery), got %d: %v", len(servers), servers)
+	}
 	directSrv := servers[0].(map[string]interface{})
 	remoteSrv := servers[1].(map[string]interface{})
-	directFallbackSrv := servers[2].(map[string]interface{})
 	if directSrv["queryStrategy"] != "UseIPv6" {
 		t.Errorf("expected direct server[0] queryStrategy UseIPv6, got %v", directSrv["queryStrategy"])
+	}
+	if directSrv["skipFallback"] != true || directSrv["tag"] != "dns-direct" {
+		t.Errorf("expected direct server[0] skipFallback=true and tag=dns-direct, got %v", directSrv)
 	}
 	if remoteSrv["queryStrategy"] != "UseIPv4" {
 		t.Errorf("expected remote server[1] queryStrategy UseIPv4, got %v", remoteSrv["queryStrategy"])
 	}
-	if directFallbackSrv["queryStrategy"] != "UseIPv6" {
-		t.Errorf("expected direct fallback server[2] queryStrategy UseIPv6, got %v", directFallbackSrv["queryStrategy"])
+	if remoteSrv["finalQuery"] != true || remoteSrv["tag"] != "dns-remote" {
+		t.Errorf("expected remote server[1] finalQuery=true and tag=dns-remote, got %v", remoteSrv)
 	}
 
 	outbounds := cfg["outbounds"].([]interface{})
@@ -4740,5 +4745,179 @@ func TestGeoUpdateWithInsecureSSL(t *testing.T) {
 	// 4. UI checkbox element present
 	if !strings.Contains(dashboardHTML, `id="geoInsecureChk"`) {
 		t.Errorf("dashboardHTML missing geoInsecureChk checkbox")
+	}
+}
+
+func TestInstagramAndDNSIsolationFixes(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	// Factory base config should set skipFallback: true on direct DNS
+	var baseCfg map[string]interface{}
+	if err := json.Unmarshal([]byte(DefaultBaseConfigJSON), &baseCfg); err != nil {
+		t.Fatalf("unmarshal DefaultBaseConfigJSON: %v", err)
+	}
+	baseServers := baseCfg["dns"].(map[string]interface{})["servers"].([]interface{})
+	if baseServers[0].(map[string]interface{})["skipFallback"] != true {
+		t.Fatalf("DefaultBaseConfigJSON servers[0] must set skipFallback: true")
+	}
+
+	bTrue := true
+	testNode := NodeProfile{
+		ID:       "n1",
+		Name:     "ProxyNode",
+		Protocol: "vless",
+		Address:  "proxy-node.example.com",
+		Port:     443,
+		Outbound: map[string]interface{}{
+			"tag":      "proxy",
+			"protocol": "vless",
+			"settings": map[string]interface{}{
+				"vnext": []interface{}{
+					map[string]interface{}{"address": "proxy-node.example.com", "port": 443, "users": []interface{}{map[string]interface{}{"id": "uuid", "encryption": "none"}}},
+				},
+			},
+		},
+	}
+
+	// 1. Rule Mode with built-in BlockAds + DoH RemoteDNS:
+	//    - direct DNS must have skipFallback=true and tag=dns-direct
+	//    - remote DNS must have finalQuery=true and tag=dns-remote
+	//    - no fallback direct DNS or "localhost" allowed after remote DNS
+	//    - dns.hosts pre-populates well-known DoH providers (dns.google, etc.)
+	//    - graph.instagram.com & graph-fallback.instagram.com must route to proxy BEFORE geosite:category-ads-all
+	//    - custom Force Proxy rules must precede geosite:category-ads-all & BypassIran
+	stRule := PanelState{
+		ProxyMode:  "rule",
+		ActiveNode: "n1",
+		Nodes:      []NodeProfile{testNode},
+		DNS: DNSConfig{
+			RemoteDNS: "https://dns.google/dns-query",
+			DirectDNS: "1.1.1.1",
+		},
+		Geo: GeoConfig{
+			BypassIran:   &bTrue,
+			BypassCN:     &bTrue,
+			BlockAds:     &bTrue,
+			ProxyDomains: []string{"custom-force.instagram.com"},
+		},
+	}
+	if err := saveState(stRule); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	if err := prepareRuntimeConfig(true); err != nil {
+		t.Fatalf("prepareRuntimeConfig rule: %v", err)
+	}
+
+	raw, _ := os.ReadFile(RuntimeConfig)
+	var cfg map[string]interface{}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal runtime: %v", err)
+	}
+
+	dnsCfg := cfg["dns"].(map[string]interface{})
+	hosts, _ := dnsCfg["hosts"].(map[string]interface{})
+	if hosts == nil || hosts["dns.google"] == nil || hosts["cloudflare-dns.com"] == nil {
+		t.Fatalf("expected DoH static hosts for dns.google & cloudflare-dns.com, got: %v", hosts)
+	}
+
+	servers := dnsCfg["servers"].([]interface{})
+	if len(servers) != 2 {
+		t.Fatalf("expected 2 DNS servers in rule mode (no localhost/direct fallback leak), got %d: %v", len(servers), servers)
+	}
+	s0 := servers[0].(map[string]interface{})
+	s1 := servers[1].(map[string]interface{})
+	if s0["tag"] != "dns-direct" || s0["skipFallback"] != true {
+		t.Errorf("server[0] must isolate direct DNS (tag=dns-direct, skipFallback=true), got %v", s0)
+	}
+	if s1["tag"] != "dns-remote" || s1["finalQuery"] != true {
+		t.Errorf("server[1] must finalize on remote DNS (tag=dns-remote, finalQuery=true), got %v", s1)
+	}
+
+	rules := cfg["routing"].(map[string]interface{})["rules"].([]interface{})
+	idxDnsDirectTag, idxDnsRemoteTag, idxForceProxy, idxIGGraph, idxAdsBlock, idxBypassIR := -1, -1, -1, -1, -1, -1
+	for i, r := range rules {
+		rm := r.(map[string]interface{})
+		if inb, ok := rm["inboundTag"].([]interface{}); ok && len(inb) == 1 {
+			if inb[0] == "dns-direct" && rm["outboundTag"] == "direct" {
+				idxDnsDirectTag = i
+			}
+			if inb[0] == "dns-remote" && rm["outboundTag"] == "proxy" {
+				idxDnsRemoteTag = i
+			}
+		}
+		if doms, ok := rm["domain"].([]interface{}); ok {
+			for _, d := range doms {
+				switch d {
+				case "custom-force.instagram.com":
+					if rm["outboundTag"] == "proxy" {
+						idxForceProxy = i
+					}
+				case "full:graph.instagram.com":
+					if rm["outboundTag"] == "proxy" {
+						idxIGGraph = i
+					}
+				case "geosite:category-ads-all":
+					if rm["outboundTag"] == "block" {
+						idxAdsBlock = i
+					}
+				case "geosite:ir":
+					if rm["outboundTag"] == "direct" {
+						idxBypassIR = i
+					}
+				}
+			}
+		}
+	}
+	if idxDnsDirectTag < 0 || idxDnsRemoteTag < 0 {
+		t.Fatalf("missing dns-direct/dns-remote inboundTag isolation rules: %v", rules)
+	}
+	if idxForceProxy < 0 || idxIGGraph < 0 || idxAdsBlock < 0 || idxBypassIR < 0 {
+		t.Fatalf("missing expected routing rules (forceProxy=%d igGraph=%d ads=%d ir=%d)", idxForceProxy, idxIGGraph, idxAdsBlock, idxBypassIR)
+	}
+	if idxForceProxy > idxAdsBlock || idxForceProxy > idxBypassIR {
+		t.Errorf("custom force-proxy rule (%d) must precede ads (%d) and bypassIR (%d)", idxForceProxy, idxAdsBlock, idxBypassIR)
+	}
+	if idxIGGraph > idxAdsBlock {
+		t.Errorf("graph.instagram.com allow rule (%d) must precede geosite:category-ads-all (%d)", idxIGGraph, idxAdsBlock)
+	}
+
+	// 2. Unknown custom DoH hostname gets a scoped full:<host> bootstrap entry (still skipFallback=true),
+	//    and Global mode limits direct DNS strictly to proxy bootstrap/custom direct domains (not geosite:ir).
+	stGlobal := PanelState{
+		ProxyMode:  "global",
+		ActiveNode: "n1",
+		Nodes:      []NodeProfile{testNode},
+		DNS: DNSConfig{
+			RemoteDNS: "https://my-private-doh.example.org/dns-query",
+			DirectDNS: "10.202.10.202",
+		},
+		Geo: GeoConfig{
+			BypassIran: &bTrue,
+		},
+	}
+	_ = saveState(stGlobal)
+	if err := prepareRuntimeConfig(true); err != nil {
+		t.Fatalf("prepareRuntimeConfig global: %v", err)
+	}
+	rawG, _ := os.ReadFile(RuntimeConfig)
+	var cfgG map[string]interface{}
+	_ = json.Unmarshal(rawG, &cfgG)
+	serversG := cfgG["dns"].(map[string]interface{})["servers"].([]interface{})
+	if len(serversG) != 3 {
+		t.Fatalf("expected 3 servers in global mode with custom DoH (bootstrap direct + doh host bootstrap + remote), got %d: %v", len(serversG), serversG)
+	}
+	g0 := serversG[0].(map[string]interface{})
+	for _, d := range g0["domains"].([]interface{}) {
+		if d == "geosite:ir" || d == "domain:ir" {
+			t.Errorf("global mode direct DNS should not handle domestic geosite:ir/domain:ir, got %v", g0["domains"])
+		}
+	}
+	g1 := serversG[1].(map[string]interface{})
+	if g1["skipFallback"] != true || g1["domains"].([]interface{})[0] != "full:my-private-doh.example.org" {
+		t.Errorf("expected scoped custom DoH bootstrap server, got %v", g1)
+	}
+	g2 := serversG[2].(map[string]interface{})
+	if g2["finalQuery"] != true || g2["address"] != "https://my-private-doh.example.org/dns-query" {
+		t.Errorf("expected final remote DNS server in global mode, got %v", g2)
 	}
 }

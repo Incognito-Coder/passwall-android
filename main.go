@@ -76,7 +76,7 @@ const DefaultBaseConfigJSON = `{
           "domain:ir",
           "geosite:ir"
         ],
-        "skipFallback": false
+        "skipFallback": true
       },
       "1.1.1.1",
       "8.8.8.8"
@@ -3724,24 +3724,18 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 		}
 	}
 
-	// Prepare direct domains (domestic Iranian/CN domains, custom direct domains, node domain, sub domain)
-	var directDomains []string
-	if st.Geo.IsBypassIran() {
-		directDomains = append(directDomains, "domain:ir", "geosite:ir", "geosite:category-ir")
-	}
-	if st.Geo.IsBypassCN() {
-		directDomains = append(directDomains, "geosite:cn")
-	}
+	// Prepare direct domains (domestic Iranian/CN domains, custom direct domains, node domain, sub domains)
+	var proxyBootstrapDirectDomains []string
 	for _, d := range st.Geo.DirectDomains {
 		d = strings.TrimSpace(d)
 		if d != "" {
-			directDomains = append(directDomains, d)
+			proxyBootstrapDirectDomains = append(proxyBootstrapDirectDomains, d)
 		}
 	}
 	if activeNodeDomain != "" {
-		directDomains = append(directDomains, activeNodeDomain)
+		proxyBootstrapDirectDomains = append(proxyBootstrapDirectDomains, activeNodeDomain)
 	}
-	directDomains = append(directDomains, extraDirectDomains...)
+	proxyBootstrapDirectDomains = append(proxyBootstrapDirectDomains, extraDirectDomains...)
 	var subHosts []string
 	subHostSeen := map[string]bool{}
 	addSubURLHost := func(rawSubURL string) {
@@ -3755,7 +3749,7 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 				subHostSeen[h] = true
 				subHosts = append(subHosts, h)
 				if net.ParseIP(h) == nil {
-					directDomains = append(directDomains, h)
+					proxyBootstrapDirectDomains = append(proxyBootstrapDirectDomains, h)
 				}
 			}
 		}
@@ -3765,22 +3759,88 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 		addSubURLHost(s.URL)
 	}
 
-	buildDirectDNSServer := func(addr string, withDomains bool) map[string]interface{} {
+	var directDomains []string
+	if st.Geo.IsBypassIran() {
+		directDomains = append(directDomains, "domain:ir", "geosite:ir", "geosite:category-ir")
+	}
+	if st.Geo.IsBypassCN() {
+		directDomains = append(directDomains, "geosite:cn")
+	}
+	directDomains = append(directDomains, proxyBootstrapDirectDomains...)
+
+	directHost := extractHost(directDNS)
+	remoteHost := extractHost(remoteDNS)
+
+	var dnsHosts map[string]interface{}
+	if origDNS, ok := cfg["dns"].(map[string]interface{}); ok {
+		if h, ok := origDNS["hosts"].(map[string]interface{}); ok {
+			dnsHosts = deepCloneMap(h)
+		}
+	}
+	if dnsHosts == nil {
+		dnsHosts = map[string]interface{}{}
+	}
+	defaultDoHHosts := map[string][]string{
+		"dns.google":          {"8.8.8.8", "8.8.4.4"},
+		"cloudflare-dns.com":  {"1.1.1.1", "1.0.0.1"},
+		"one.one.one.one":     {"1.1.1.1", "1.0.0.1"},
+		"dns.quad9.net":       {"9.9.9.9", "149.112.112.112"},
+		"dns.adguard-dns.com": {"94.140.14.14", "94.140.15.15"},
+		"dns.adguard.com":     {"94.140.14.14", "94.140.15.15"},
+	}
+	for host, ips := range defaultDoHHosts {
+		if _, exists := dnsHosts[host]; !exists {
+			if _, existsFull := dnsHosts["full:"+host]; !existsFull {
+				dnsHosts[host] = ips
+			}
+		}
+	}
+
+	domainListContains := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target || item == "full:"+target || item == "domain:"+target {
+				return true
+			}
+		}
+		return false
+	}
+
+	buildDirectDNSServer := func(addr string, domains []string) map[string]interface{} {
 		entry := map[string]interface{}{
 			"address":       addr,
+			"tag":           "dns-direct",
 			"queryStrategy": directQueryStrategy,
 		}
-		if withDomains {
-			entry["domains"] = directDomains
-			entry["skipFallback"] = false
+		if len(domains) > 0 {
+			entry["domains"] = domains
+			// skipFallback=true is critical in Xray: otherwise Xray places this direct DNS
+			// before remoteDNS for ALL unmatched foreign domains (leaking/poisoning DNS).
+			entry["skipFallback"] = true
 		}
 		return entry
 	}
-	buildRemoteDNSServer := func(addr string) map[string]interface{} {
-		return map[string]interface{}{
+	buildRemoteDNSServer := func(addr string, final bool) map[string]interface{} {
+		entry := map[string]interface{}{
 			"address":       addr,
+			"tag":           "dns-remote",
 			"queryStrategy": remoteQueryStrategy,
 		}
+		if final {
+			entry["finalQuery"] = true
+		}
+		return entry
+	}
+	needsRemoteBootstrap := func(scopedDomains []string) bool {
+		if remoteHost == "" || remoteHost == "localhost" || net.ParseIP(remoteHost) != nil {
+			return false
+		}
+		if _, exists := dnsHosts[remoteHost]; exists {
+			return false
+		}
+		if _, existsFull := dnsHosts["full:"+remoteHost]; existsFull {
+			return false
+		}
+		return !domainListContains(scopedDomains, remoteHost)
 	}
 
 	var dnsServers []interface{}
@@ -3788,40 +3848,41 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 	case "rule":
 		if defaultOutbound == "direct" {
 			dnsServers = []interface{}{
-				buildDirectDNSServer(directDNS, false),
-				buildDirectDNSServer("1.1.1.1", false),
-				"localhost",
+				buildDirectDNSServer(directDNS, nil),
+				buildDirectDNSServer("1.1.1.1", nil),
 			}
 		} else {
-			dnsServers = []interface{}{
-				buildDirectDNSServer(directDNS, true),
-				buildRemoteDNSServer(remoteDNS),
-				buildDirectDNSServer(directDNS, false),
-				"localhost",
+			if len(directDomains) > 0 {
+				dnsServers = append(dnsServers, buildDirectDNSServer(directDNS, directDomains))
 			}
+			if needsRemoteBootstrap(directDomains) {
+				dnsServers = append(dnsServers, buildDirectDNSServer(directDNS, []string{"full:" + remoteHost}))
+			}
+			dnsServers = append(dnsServers, buildRemoteDNSServer(remoteDNS, true))
 		}
 	case "global":
 		if defaultOutbound == "direct" {
 			dnsServers = []interface{}{
-				buildDirectDNSServer(directDNS, false),
-				buildDirectDNSServer("1.1.1.1", false),
-				"localhost",
+				buildDirectDNSServer(directDNS, nil),
+				buildDirectDNSServer("1.1.1.1", nil),
 			}
 		} else {
-			dnsServers = []interface{}{
-				buildDirectDNSServer(directDNS, true),
-				buildRemoteDNSServer(remoteDNS),
-				"localhost",
+			if len(proxyBootstrapDirectDomains) > 0 {
+				dnsServers = append(dnsServers, buildDirectDNSServer(directDNS, proxyBootstrapDirectDomains))
 			}
+			if needsRemoteBootstrap(proxyBootstrapDirectDomains) {
+				dnsServers = append(dnsServers, buildDirectDNSServer(directDNS, []string{"full:" + remoteHost}))
+			}
+			dnsServers = append(dnsServers, buildRemoteDNSServer(remoteDNS, true))
 		}
 	case "direct":
 		dnsServers = []interface{}{
-			buildDirectDNSServer(directDNS, false),
-			buildDirectDNSServer("1.1.1.1", false),
-			"localhost",
+			buildDirectDNSServer(directDNS, nil),
+			buildDirectDNSServer("1.1.1.1", nil),
 		}
 	}
 	cfg["dns"] = map[string]interface{}{
+		"hosts":         dnsHosts,
 		"servers":       dnsServers,
 		"queryStrategy": queryStrategy,
 	}
@@ -3848,10 +3909,21 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 			},
 		)
 	}
+	// 1b. Isolate Xray's internal direct vs remote DNS resolver traffic by tag
+	rules = append(rules,
+		map[string]interface{}{
+			"type":        "field",
+			"inboundTag":  []string{"dns-direct"},
+			"outboundTag": "direct",
+		},
+		map[string]interface{}{
+			"type":        "field",
+			"inboundTag":  []string{"dns-remote"},
+			"outboundTag": defaultOutbound,
+		},
+	)
 
 	// 2. Direct DNS server traffic must ALWAYS go to direct outbound (port 53)
-	directHost := extractHost(directDNS)
-	remoteHost := extractHost(remoteDNS)
 	if net.ParseIP(directHost) != nil {
 		rule := map[string]interface{}{
 			"type":        "field",
@@ -3973,33 +4045,15 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 	// 5. Routing mode specific rules:
 	switch st.ProxyMode {
 	case "rule":
-		// A. Block rules (ads and custom block lists)
-		var blockDomains []string
-		if st.Geo.IsBlockAds() {
-			blockDomains = append(blockDomains, "geosite:category-ads-all")
-		}
-		for _, d := range st.Geo.BlockDomains {
-			d = strings.TrimSpace(d)
-			if d != "" {
-				blockDomains = append(blockDomains, d)
-			}
-		}
-		if len(blockDomains) > 0 {
+		// A. Custom user block rules
+		if customBlockDomains := sanitizeStringList(st.Geo.BlockDomains); len(customBlockDomains) > 0 {
 			rules = append(rules, map[string]interface{}{
 				"type":        "field",
-				"domain":      blockDomains,
+				"domain":      customBlockDomains,
 				"outboundTag": "block",
 			})
 		}
-
-		var blockIPs []string
-		for _, ip := range st.Geo.BlockIPs {
-			ip = strings.TrimSpace(ip)
-			if ip != "" {
-				blockIPs = append(blockIPs, ip)
-			}
-		}
-		if len(blockIPs) > 0 {
+		if blockIPs := sanitizeStringList(st.Geo.BlockIPs); len(blockIPs) > 0 {
 			rules = append(rules, map[string]interface{}{
 				"type":        "field",
 				"ip":          blockIPs,
@@ -4007,76 +4061,83 @@ func prepareRuntimeConfig(tproxySupported bool) error {
 			})
 		}
 
-		// B. Custom force proxy rules
-		var proxyDomains []string
-		for _, d := range st.Geo.ProxyDomains {
-			d = strings.TrimSpace(d)
-			if d != "" {
-				proxyDomains = append(proxyDomains, d)
-			}
-		}
-		if len(proxyDomains) > 0 {
+		// B. Custom force-proxy rules (take precedence over built-in adblock/domestic bypass rules)
+		if proxyDomains := sanitizeStringList(st.Geo.ProxyDomains); len(proxyDomains) > 0 {
 			rules = append(rules, map[string]interface{}{
 				"type":        "field",
 				"domain":      proxyDomains,
-				"outboundTag": "proxy",
+				"outboundTag": defaultOutbound,
 			})
 		}
-
-		var proxyIPs []string
-		for _, ip := range st.Geo.ProxyIPs {
-			ip = strings.TrimSpace(ip)
-			if ip != "" {
-				proxyIPs = append(proxyIPs, ip)
-			}
-		}
-		if len(proxyIPs) > 0 {
+		if proxyIPs := sanitizeStringList(st.Geo.ProxyIPs); len(proxyIPs) > 0 {
 			rules = append(rules, map[string]interface{}{
 				"type":        "field",
 				"ip":          proxyIPs,
-				"outboundTag": "proxy",
+				"outboundTag": defaultOutbound,
 			})
 		}
 
-		// C. Direct domains (domestic Iran, China, custom direct domains)
-		var ruleDirectDomains []string
-		if st.Geo.IsBypassIran() {
-			ruleDirectDomains = append(ruleDirectDomains, "domain:ir", "geosite:ir", "geosite:category-ir")
-		}
-		if st.Geo.IsBypassCN() {
-			ruleDirectDomains = append(ruleDirectDomains, "geosite:cn")
-		}
-		for _, d := range st.Geo.DirectDomains {
-			d = strings.TrimSpace(d)
-			if d != "" {
-				ruleDirectDomains = append(ruleDirectDomains, d)
-			}
-		}
-		if len(ruleDirectDomains) > 0 {
+		// C. Custom direct rules (take precedence over built-in geosite:category-ads-all)
+		if customDirectDomains := sanitizeStringList(st.Geo.DirectDomains); len(customDirectDomains) > 0 {
 			rules = append(rules, map[string]interface{}{
 				"type":        "field",
-				"domain":      ruleDirectDomains,
+				"domain":      customDirectDomains,
+				"outboundTag": "direct",
+			})
+		}
+		if customDirectIPs := sanitizeStringList(st.Geo.DirectIPs); len(customDirectIPs) > 0 {
+			rules = append(rules, map[string]interface{}{
+				"type":        "field",
+				"ip":          customDirectIPs,
 				"outboundTag": "direct",
 			})
 		}
 
-		// D. Direct IPs (private LAN, Iran IP, China IP, custom direct IPs)
-		ruleDirectIPs := []string{"geoip:private"}
+		// D. Built-in AdBlock with essential app API exceptions:
+		// geosite:category-ads-all includes graph.instagram.com & graph-fallback.instagram.com,
+		// which breaks Instagram video/Reels playback & GraphQL API functions if blackholed.
+		if st.Geo.IsBlockAds() {
+			rules = append(rules,
+				map[string]interface{}{
+					"type":        "field",
+					"domain":      []string{"full:graph.instagram.com", "full:graph-fallback.instagram.com"},
+					"outboundTag": defaultOutbound,
+				},
+				map[string]interface{}{
+					"type":        "field",
+					"domain":      []string{"geosite:category-ads-all"},
+					"outboundTag": "block",
+				},
+			)
+		}
+
+		// E. Built-in Direct domains (domestic Iran, China)
+		var builtinDirectDomains []string
 		if st.Geo.IsBypassIran() {
-			ruleDirectIPs = append(ruleDirectIPs, "geoip:ir")
+			builtinDirectDomains = append(builtinDirectDomains, "domain:ir", "geosite:ir", "geosite:category-ir")
 		}
 		if st.Geo.IsBypassCN() {
-			ruleDirectIPs = append(ruleDirectIPs, "geoip:cn")
+			builtinDirectDomains = append(builtinDirectDomains, "geosite:cn")
 		}
-		for _, ip := range st.Geo.DirectIPs {
-			ip = strings.TrimSpace(ip)
-			if ip != "" {
-				ruleDirectIPs = append(ruleDirectIPs, ip)
-			}
+		if len(builtinDirectDomains) > 0 {
+			rules = append(rules, map[string]interface{}{
+				"type":        "field",
+				"domain":      builtinDirectDomains,
+				"outboundTag": "direct",
+			})
+		}
+
+		// F. Built-in Direct IPs (private LAN, Iran IP, China IP)
+		builtinDirectIPs := []string{"geoip:private"}
+		if st.Geo.IsBypassIran() {
+			builtinDirectIPs = append(builtinDirectIPs, "geoip:ir")
+		}
+		if st.Geo.IsBypassCN() {
+			builtinDirectIPs = append(builtinDirectIPs, "geoip:cn")
 		}
 		rules = append(rules, map[string]interface{}{
 			"type":        "field",
-			"ip":          ruleDirectIPs,
+			"ip":          builtinDirectIPs,
 			"outboundTag": "direct",
 		})
 	case "global":
@@ -4200,18 +4261,61 @@ func cleanupPolicyRouting() {
 	runCmdIgnoreErr("ip", "-4", "route", "flush", "table", strconv.Itoa(RouteTable))
 }
 
+func policyRoutingActive() bool {
+	out, err := exec.Command("ip", "-4", "rule", "show").Output()
+	if err != nil {
+		return true
+	}
+	tableNeedle := "lookup " + strconv.Itoa(RouteTable)
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, tableNeedle) {
+			return true
+		}
+	}
+	return false
+}
+
 func setupDoTBlockIptables(st PanelState) {
 	if !st.DNS.IsDNSRedirect() {
 		return
 	}
-	// Reject DNS-over-TLS (port 853) so Android falls back immediately to port 53 DNS intercepted by Xray.
+	// Reject DNS-over-TLS (TCP/853) and DNS-over-QUIC (UDP/853) so Android/apps fall back immediately to port 53 intercepted by Xray.
 	_ = runCmd("iptables", "-I", "FORWARD", "1", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	_ = runCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "853", "-j", "REJECT")
 	if st.LocalhostProxy {
 		_ = runCmd("iptables", "-I", "OUTPUT", "1",
 			"-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
 			"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
 			"-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+		_ = runCmd("iptables", "-I", "OUTPUT", "1",
+			"-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
+			"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
+			"-p", "udp", "--dport", "853", "-j", "REJECT")
 	}
+}
+
+func setupQUICBlockIptables(st PanelState, tproxy bool) {
+	if !BlockQUIC || st.ProxyMode == "direct" {
+		return
+	}
+	if err := runCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "REJECT"); err != nil {
+		_ = runCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "DROP")
+	}
+	if !st.LocalhostProxy {
+		return
+	}
+	if tproxy {
+		// Reject only TPROXY-marked UDP/443 so apps fall back immediately to TCP/443 while bypassed apps keep native UDP/443.
+		if err := runCmd("iptables", "-I", "OUTPUT", "1",
+			"-m", "mark", "--mark", FwMark+"/"+FwMask,
+			"-p", "udp", "--dport", "443", "-j", "REJECT"); err == nil {
+			return
+		}
+	}
+	_ = runCmd("iptables", "-I", "OUTPUT", "1",
+		"-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
+		"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
 }
 
 func setupTproxyIptables() error {
@@ -4247,6 +4351,11 @@ func setupTproxyIptables() error {
 				"-p", proto, "--dport", "53", "-j", "RETURN")
 		}
 	}
+
+	// Never TPROXY incoming WAN replies addressed to this device's own IP (e.g. non-RFC1918 cellular UDP DNS replies)
+	runCmdIgnoreErr("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+		"-m", "mark", "!", "--mark", markSpec,
+		"-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN")
 
 	for _, cidr := range bypassCIDRsV4 {
 		_ = runCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE", "-d", cidr, "-j", "RETURN")
@@ -4300,16 +4409,7 @@ func setupTproxyIptables() error {
 		}
 	}
 
-	if BlockQUIC {
-		_ = runCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "DROP")
-		if st.LocalhostProxy {
-			_ = runCmd("iptables", "-I", "OUTPUT", "1",
-				"-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
-				"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
-				"-p", "udp", "--dport", "443", "-j", "REJECT")
-		}
-	}
-
+	setupQUICBlockIptables(st, true)
 	setupDoTBlockIptables(st)
 
 	if err := runCmd("iptables", "-t", "mangle", "-I", "PREROUTING", "1", "-j", "PASSWALL_PRE"); err != nil {
@@ -4369,16 +4469,7 @@ func setupRedirectIptables() error {
 		_ = runCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE", "-d", cidr, "-j", "RETURN")
 	}
 
-	if BlockQUIC {
-		_ = runCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "DROP")
-		if st.LocalhostProxy {
-			_ = runCmd("iptables", "-I", "OUTPUT", "1",
-				"-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
-				"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
-				"-p", "udp", "--dport", "443", "-j", "REJECT")
-		}
-	}
-
+	setupQUICBlockIptables(st, false)
 	setupDoTBlockIptables(st)
 
 	if err := runCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE",
@@ -4474,13 +4565,17 @@ func cleanupIptables() {
 	runCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "udp", "--dport", "1053", "-j", "ACCEPT")
 	runCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "tcp", "--dport", "9090", "-j", "ACCEPT")
 
+	runCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "443", "-j", "REJECT")
 	runCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "443", "-j", "DROP")
 	runCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	runCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "853", "-j", "REJECT")
 	runCmdIgnoreErr("iptables", "-D", "FORWARD", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT")
 	for _, iface := range []string{"ap+", "wlan+", "swlan+", "rndis+", "usb+", "eth+"} {
 		runCmdIgnoreErr("iptables", "-D", "FORWARD", "-i", iface, "-j", "ACCEPT")
 	}
 
+	runCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "mark", "--mark", markSpec,
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
 	runCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
 		"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
 		"-p", "udp", "--dport", "443", "-j", "REJECT")
@@ -4489,6 +4584,9 @@ func cleanupIptables() {
 	runCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
 		"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
 		"-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	runCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(XrayGID),
+		"-m", "mark", "!", "--mark", BypassHex+"/"+BypassHex,
+		"-p", "udp", "--dport", "853", "-j", "REJECT")
 	runCmdIgnoreErr("ip6tables", "-D", "FORWARD", "-j", "DROP")
 	runCmdIgnoreErr("ip6tables", "-D", "OUTPUT", "-j", "REJECT")
 }
@@ -4883,8 +4981,10 @@ func watchdogLoop() {
 		}
 
 		if tproxy {
-			if err := runCmd("iptables", "-t", "mangle", "-C", "PREROUTING", "-j", "PASSWALL_PRE"); err != nil {
-				log.Println("[passwall-droid] watchdog: restoring flushed TPROXY rules...")
+			preErr := runCmd("iptables", "-t", "mangle", "-C", "PREROUTING", "-j", "PASSWALL_PRE")
+			outErr := runCmd("iptables", "-t", "mangle", "-C", "OUTPUT", "-j", "PASSWALL_OUT")
+			if preErr != nil || outErr != nil || !policyRoutingActive() {
+				log.Println("[passwall-droid] watchdog: restoring flushed TPROXY/policy routing rules...")
 				engineMu.Lock()
 				cleanupIptables()
 				_ = setupPolicyRouting()
@@ -4892,7 +4992,9 @@ func watchdogLoop() {
 				engineMu.Unlock()
 			}
 		} else {
-			if err := runCmd("iptables", "-t", "nat", "-C", "PREROUTING", "-j", "PASSWALL_NAT_PRE"); err != nil {
+			preErr := runCmd("iptables", "-t", "nat", "-C", "PREROUTING", "-j", "PASSWALL_NAT_PRE")
+			outErr := runCmd("iptables", "-t", "nat", "-C", "OUTPUT", "-j", "PASSWALL_NAT_OUT")
+			if preErr != nil || outErr != nil {
 				log.Println("[passwall-droid] watchdog: restoring flushed REDIRECT rules...")
 				engineMu.Lock()
 				cleanupIptables()
