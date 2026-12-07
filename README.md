@@ -51,7 +51,7 @@ After flashing the module in **Magisk**, **KernelSU**, or **APatch** and rebooti
 The top card displays real-time daemon information and connectivity:
 - **Status Badge:** Displays `RUNNING` (green) when both `xray-core` and Netfilter interception rules are active, or `STOPPED` (red).
 - **Service Info:** Shows running Xray core version, Netfilter interception mode (`TPROXY (mangle)` on modern kernels or `REDIRECT (nat)` on legacy kernels), and the process PID.
-- **Resource Pills & Status Tab:** Real-time battery percentage (`🔋 85% Charging`), Passwall module CPU & RAM (RSS), and Xray-core CPU & RAM usage.
+- **Resource Pills & Status Tab:** Real-time battery percentage (`🔋 85% Charging`), Passwall module CPU & RAM (RSS), Xray-core CPU & RAM usage, and a **Live Network Speed (In / Out)** card showing download/upload rates, active WAN interface(s), and resettable session totals.
 - **Connectivity Monitor:** Tap **Check** to test live round-trip latency to **Google** (proxied WAN) and **GitHub** (direct/CDN).
 - **Service Controls:**
   - `Start`: Launches Xray-core and sets up transparent Netfilter routing.
@@ -126,6 +126,7 @@ Fine-tune Layer 7 routing policies and geosite/geoip database rulesets:
 - **Geo Database Files (`geoip.dat` & `geosite.dat`):**
   - View live file existence, size (MB), installed ruleset provider, and last modified timestamp for both databases.
   - Switch seamlessly between **Iran Rules (Chocolate4U)** (`Chocolate4U/Iran-v2ray-rules`), **Iran Rules (FDeghy)** (`FDeghy/Iran-v2ray-rules`), and **Global Rules (Loyalsoldier)** (`Loyalsoldier/v2ray-rules-dat`) presets, or specify custom download URLs.
+  - Check **Ignore SSL / TLS certificate errors** if downloading Geo files from custom mirrors or endpoints with TLS certificate issues.
   - Tap **Switch & Update Geo Files** (or **Update Geo Files**) to download the latest dat files directly over WAN without disconnecting your existing proxy session.
 
 ---

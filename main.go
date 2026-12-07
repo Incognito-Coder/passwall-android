@@ -35,8 +35,10 @@ var (
 	AssetDir      = BaseDir + "/bin"
 	LogFile       = "/data/adb/passwall-android.log"
 	PidFile       = "/dev/passwall-droid.pid"
-	PackagesFile  = "/data/system/packages.list"
-	WebListenAddr = "0.0.0.0:9090"
+	PackagesFile     = "/data/system/packages.list"
+	ProcNetDevPath   = "/proc/net/dev"
+	ProcNetRoutePath = "/proc/net/route"
+	WebListenAddr    = "0.0.0.0:9090"
 	AppVersion       = "v1.2.7"
 	DefaultGeoSource = "chocolate4u"
 
@@ -419,6 +421,7 @@ type GeoConfig struct {
 	InstalledGeoSource string   `json:"installed_geo_source,omitempty"`
 	GeoIPURL           string   `json:"geoip_url"`
 	GeoSiteURL         string   `json:"geosite_url"`
+	Insecure           bool     `json:"insecure,omitempty"`
 	LastGeoUpdate      string   `json:"last_geo_update"`
 }
 
@@ -892,6 +895,218 @@ func getProcessCPU(pid int) float64 {
 	}
 
 	return 0.0
+}
+
+type TrafficStats struct {
+	RxBps      float64  `json:"rx_bps"`
+	TxBps      float64  `json:"tx_bps"`
+	RxSpeedStr string   `json:"rx_speed_str"`
+	TxSpeedStr string   `json:"tx_speed_str"`
+	RxTotal    uint64   `json:"rx_total"`
+	TxTotal    uint64   `json:"tx_total"`
+	RxTotalStr string   `json:"rx_total_str"`
+	TxTotalStr string   `json:"tx_total_str"`
+	Interfaces []string `json:"interfaces"`
+	Available  bool     `json:"available"`
+}
+
+type netIfCounters struct {
+	rx uint64
+	tx uint64
+}
+
+var (
+	trafficSampleMu   sync.Mutex
+	prevTrafficIfs    map[string]netIfCounters
+	prevTrafficTime   time.Time
+	prevTrafficValid  bool
+	sessionTrafficRx  uint64
+	sessionTrafficTx  uint64
+)
+
+func formatSpeedBytes(bps float64) string {
+	if bps < 0 || math.IsNaN(bps) || math.IsInf(bps, 0) {
+		bps = 0
+	}
+	return formatBytes(int64(math.Round(bps))) + "/s"
+}
+
+func readDefaultRouteInterfaces(path string) map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if fields[1] == "00000000" {
+			flags, err := strconv.ParseUint(fields[3], 16, 64)
+			if err == nil && (flags&0x1) != 0 && fields[0] != "" && fields[0] != "lo" {
+				out[fields[0]] = true
+			}
+		}
+	}
+	return out
+}
+
+func isVirtualOrNonWANInterface(name string, hasRmnetData bool) bool {
+	if name == "" || name == "lo" {
+		return true
+	}
+	// Ignore Qualcomm hardware aggregation conduits when rmnet_data* virtual PDNs exist to prevent 2x counting
+	if hasRmnetData && (strings.HasPrefix(name, "rmnet_ipa") ||
+		strings.HasPrefix(name, "rmnet_usb") ||
+		strings.HasPrefix(name, "rmnet_hsic") ||
+		strings.HasPrefix(name, "rmnet_mhi")) {
+		return true
+	}
+	for _, prefix := range []string{
+		"dummy", "ifb", "sit", "ip6tnl", "tunl", "ip_vti", "ip6_vti",
+		"gre", "erspan", "teql", "bond", "veth", "br-", "p2p", "r_rmnet",
+		"clat", "ap", "swlan", "softap", "wifi-aware",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseProcNetDev(path, routePath string) (map[string]netIfCounters, []string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, false
+	}
+
+	raw := map[string]netIfCounters{}
+	hasRmnetData := false
+	for _, line := range strings.Split(string(data), "\n") {
+		colonIdx := strings.Index(line, ":")
+		if colonIdx == -1 {
+			continue
+		}
+		ifName := strings.TrimSpace(line[:colonIdx])
+		fields := strings.Fields(line[colonIdx+1:])
+		if ifName == "" || len(fields) < 9 {
+			continue
+		}
+		rx, err1 := strconv.ParseUint(fields[0], 10, 64)
+		tx, err2 := strconv.ParseUint(fields[8], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		if strings.HasPrefix(ifName, "rmnet_data") {
+			hasRmnetData = true
+		}
+		raw[ifName] = netIfCounters{rx: rx, tx: tx}
+	}
+
+	selected := map[string]netIfCounters{}
+	defaultIfs := readDefaultRouteInterfaces(routePath)
+	if len(defaultIfs) > 0 {
+		for ifName := range defaultIfs {
+			if c, ok := raw[ifName]; ok && !isVirtualOrNonWANInterface(ifName, hasRmnetData) {
+				selected[ifName] = c
+			}
+		}
+	}
+	if len(selected) == 0 {
+		for ifName, c := range raw {
+			if !isVirtualOrNonWANInterface(ifName, hasRmnetData) {
+				selected[ifName] = c
+			}
+		}
+	}
+
+	var names []string
+	for ifName, c := range selected {
+		if c.rx > 0 || c.tx > 0 || len(selected) <= 2 || defaultIfs[ifName] {
+			names = append(names, ifName)
+		}
+	}
+	sort.Strings(names)
+	return selected, names, true
+}
+
+func getLiveTrafficStats() TrafficStats {
+	currIfs, names, ok := parseProcNetDev(ProcNetDevPath, ProcNetRoutePath)
+	if !ok {
+		return TrafficStats{
+			RxSpeedStr: "0 B/s",
+			TxSpeedStr: "0 B/s",
+			RxTotalStr: "0 B",
+			TxTotalStr: "0 B",
+			Interfaces: []string{},
+			Available:  false,
+		}
+	}
+
+	now := time.Now()
+	trafficSampleMu.Lock()
+	defer trafficSampleMu.Unlock()
+
+	var rxDelta, txDelta uint64
+	var rxBps, txBps float64
+	if prevTrafficValid {
+		for ifName, curr := range currIfs {
+			if prev, exists := prevTrafficIfs[ifName]; exists {
+				if curr.rx >= prev.rx {
+					rxDelta += curr.rx - prev.rx
+				}
+				if curr.tx >= prev.tx {
+					txDelta += curr.tx - prev.tx
+				}
+			}
+		}
+		sessionTrafficRx += rxDelta
+		sessionTrafficTx += txDelta
+
+		elapsed := now.Sub(prevTrafficTime).Seconds()
+		if elapsed > 0.05 && elapsed <= 60.0 {
+			rxBps = float64(rxDelta) / elapsed
+			txBps = float64(txDelta) / elapsed
+		}
+	}
+
+	prevTrafficIfs = currIfs
+	prevTrafficTime = now
+	prevTrafficValid = true
+
+	if names == nil {
+		names = []string{}
+	}
+	return TrafficStats{
+		RxBps:      math.Round(rxBps*10) / 10,
+		TxBps:      math.Round(txBps*10) / 10,
+		RxSpeedStr: formatSpeedBytes(rxBps),
+		TxSpeedStr: formatSpeedBytes(txBps),
+		RxTotal:    sessionTrafficRx,
+		TxTotal:    sessionTrafficTx,
+		RxTotalStr: formatBytes(int64(sessionTrafficRx)),
+		TxTotalStr: formatBytes(int64(sessionTrafficTx)),
+		Interfaces: names,
+		Available:  true,
+	}
+}
+
+func resetTrafficStats() {
+	currIfs, _, ok := parseProcNetDev(ProcNetDevPath, ProcNetRoutePath)
+	trafficSampleMu.Lock()
+	sessionTrafficRx = 0
+	sessionTrafficTx = 0
+	if ok {
+		prevTrafficIfs = currIfs
+		prevTrafficTime = time.Now()
+		prevTrafficValid = true
+	} else {
+		prevTrafficIfs = nil
+		prevTrafficTime = time.Time{}
+		prevTrafficValid = false
+	}
+	trafficSampleMu.Unlock()
 }
 
 func deepCloneValue(v interface{}) interface{} {
@@ -4361,11 +4576,21 @@ func sanitizeStringList(list []string) []string {
 }
 
 func downloadGeoFile(fileURL, targetPath string) (int64, error) {
+	return downloadGeoFileWithInsecure(fileURL, targetPath, false)
+}
+
+func downloadGeoFileWithInsecure(fileURL, targetPath string, insecure bool) (int64, error) {
+	tr := &http.Transport{
+		DialContext: directDialer(15 * time.Second).DialContext,
+	}
+	if insecure {
+		tr.TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: true,
+		}
+	}
 	client := &http.Client{
-		Timeout: 90 * time.Second,
-		Transport: &http.Transport{
-			DialContext: directDialer(15 * time.Second).DialContext,
-		},
+		Timeout:   90 * time.Second,
+		Transport: tr,
 	}
 	req, err := http.NewRequest(http.MethodGet, fileURL, nil)
 	if err != nil {
@@ -4436,10 +4661,18 @@ func updateGeoAssets(geoIPURL, geoSiteURL string) error {
 }
 
 func updateGeoAssetsWithSource(geoSource, geoIPURL, geoSiteURL string) error {
+	return updateGeoAssetsWithOptions(geoSource, geoIPURL, geoSiteURL, nil)
+}
+
+func updateGeoAssetsWithOptions(geoSource, geoIPURL, geoSiteURL string, insecure *bool) error {
 	st := loadState()
 	resolvedSource, resolvedIPURL, resolvedSiteURL, err := resolveGeoTargets(geoSource, geoIPURL, geoSiteURL, st.Geo)
 	if err != nil {
 		return err
+	}
+	useInsecure := st.Geo.Insecure
+	if insecure != nil {
+		useInsecure = *insecure
 	}
 
 	assetDir := getAssetDir()
@@ -4454,14 +4687,14 @@ func updateGeoAssetsWithSource(geoSource, geoIPURL, geoSiteURL string) error {
 		_ = os.Remove(geositeStage)
 	}()
 
-	log.Printf("[passwall-droid] downloading geoip (%s) from %s", resolvedSource, resolvedIPURL)
-	nIP, err := downloadGeoFile(resolvedIPURL, geoipStage)
+	log.Printf("[passwall-droid] downloading geoip (%s, insecure_tls=%v) from %s", resolvedSource, useInsecure, resolvedIPURL)
+	nIP, err := downloadGeoFileWithInsecure(resolvedIPURL, geoipStage, useInsecure)
 	if err != nil {
 		return fmt.Errorf("failed downloading geoip.dat: %w", err)
 	}
 
-	log.Printf("[passwall-droid] downloading geosite (%s) from %s", resolvedSource, resolvedSiteURL)
-	nSite, err := downloadGeoFile(resolvedSiteURL, geositeStage)
+	log.Printf("[passwall-droid] downloading geosite (%s, insecure_tls=%v) from %s", resolvedSource, useInsecure, resolvedSiteURL)
+	nSite, err := downloadGeoFileWithInsecure(resolvedSiteURL, geositeStage, useInsecure)
 	if err != nil {
 		return fmt.Errorf("failed downloading geosite.dat: %w", err)
 	}
@@ -4488,6 +4721,7 @@ func updateGeoAssetsWithSource(geoSource, geoIPURL, geoSiteURL string) error {
 	st.Geo.InstalledGeoSource = resolvedSource
 	st.Geo.GeoIPURL = resolvedIPURL
 	st.Geo.GeoSiteURL = resolvedSiteURL
+	st.Geo.Insecure = useInsecure
 	st.Geo.LastGeoUpdate = time.Now().Format("2006-01-02 15:04:05")
 	_ = saveState(st)
 
@@ -6412,6 +6646,7 @@ func buildWebMux() *http.ServeMux {
 		batPct, batStatus := getBatteryStatus()
 		modCPU := getProcessCPU(daemonPID)
 		modRAMBytes, modRAMStr := getProcessRAM(daemonPID)
+		traffic := getLiveTrafficStats()
 
 		var xrayCPU float64
 		var xrayRAMBytes int64
@@ -6452,9 +6687,27 @@ func buildWebMux() *http.ServeMux {
 			"xray_cpu":              xrayCPU,
 			"xray_ram":              xrayRAMBytes,
 			"xray_ram_str":          xrayRAMStr,
+			"traffic":               traffic,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+
+	mux.HandleFunc("/api/traffic", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			var req struct {
+				Action string `json:"action"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Action == "reset" {
+				resetTrafficStats()
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "ok",
+			"traffic": getLiveTrafficStats(),
+		})
 	})
 
 	mux.HandleFunc("/api/control", func(w http.ResponseWriter, r *http.Request) {
@@ -6771,6 +7024,7 @@ func buildWebMux() *http.ServeMux {
 				"geo_presets":          geoPresets,
 				"geoip_url":            st.Geo.GeoIPURL,
 				"geosite_url":          st.Geo.GeoSiteURL,
+				"insecure":             st.Geo.Insecure,
 				"last_geo_update":      st.Geo.LastGeoUpdate,
 				"assets":               getGeoAssetInfo(),
 			}
@@ -6793,6 +7047,8 @@ func buildWebMux() *http.ServeMux {
 				GeoSource      string   `json:"geo_source"`
 				GeoIPURL       string   `json:"geoip_url"`
 				GeoSiteURL     string   `json:"geosite_url"`
+				Insecure       *bool    `json:"insecure,omitempty"`
+				GeoInsecure    *bool    `json:"geo_insecure,omitempty"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -6852,6 +7108,11 @@ func buildWebMux() *http.ServeMux {
 			st.Geo.GeoSource = resolvedSource
 			st.Geo.GeoIPURL = resolvedIPURL
 			st.Geo.GeoSiteURL = resolvedSiteURL
+			if req.Insecure != nil {
+				st.Geo.Insecure = *req.Insecure
+			} else if req.GeoInsecure != nil {
+				st.Geo.Insecure = *req.GeoInsecure
+			}
 			sanitizePanelState(&st)
 			if err := saveState(st); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
@@ -6874,6 +7135,7 @@ func buildWebMux() *http.ServeMux {
 				"installed_geo_source": st.Geo.EffectiveInstalledGeoSource(),
 				"geoip_url":            st.Geo.GeoIPURL,
 				"geosite_url":          st.Geo.GeoSiteURL,
+				"insecure":             st.Geo.Insecure,
 			})
 			return
 		}
@@ -6887,9 +7149,11 @@ func buildWebMux() *http.ServeMux {
 			return
 		}
 		var req struct {
-			GeoSource  string `json:"geo_source"`
-			GeoIPURL   string `json:"geoip_url"`
-			GeoSiteURL string `json:"geosite_url"`
+			GeoSource   string `json:"geo_source"`
+			GeoIPURL    string `json:"geoip_url"`
+			GeoSiteURL  string `json:"geosite_url"`
+			Insecure    *bool  `json:"insecure,omitempty"`
+			GeoInsecure *bool  `json:"geo_insecure,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 			w.WriteHeader(http.StatusBadRequest)
@@ -6901,8 +7165,12 @@ func buildWebMux() *http.ServeMux {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("invalid geo_source %q (expected chocolate4u, fdeghy, loyalsoldier, or custom)", s)})
 			return
 		}
+		insecPtr := req.Insecure
+		if insecPtr == nil {
+			insecPtr = req.GeoInsecure
+		}
 
-		if err := updateGeoAssetsWithSource(req.GeoSource, req.GeoIPURL, req.GeoSiteURL); err != nil {
+		if err := updateGeoAssetsWithOptions(req.GeoSource, req.GeoIPURL, req.GeoSiteURL, insecPtr); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
@@ -6914,6 +7182,7 @@ func buildWebMux() *http.ServeMux {
 			"installed_geo_source": st.Geo.EffectiveInstalledGeoSource(),
 			"geoip_url":            st.Geo.GeoIPURL,
 			"geosite_url":          st.Geo.GeoSiteURL,
+			"insecure":             st.Geo.Insecure,
 			"last_geo_update":      st.Geo.LastGeoUpdate,
 			"assets":               getGeoAssetInfo(),
 		})
@@ -8009,6 +8278,28 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
   </div>
 
   <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:8px">
+    <div class="header" style="margin-bottom:6px">
+      <div style="font-size:12px;font-weight:700;color:#f8fafc">Live Network Speed (In / Out)</div>
+      <div class="row">
+        <span id="statCardNetIfs" class="badge-ver">Ifs: --</span>
+        <button id="btnResetTraffic" class="btn-sm" type="button" onclick="resetTrafficCounters()">Reset</button>
+      </div>
+    </div>
+    <div class="stat-grid" style="margin-bottom:0">
+      <div class="stat-box" style="background:#1e293b">
+        <div class="stat-lbl">Download (In)</div>
+        <div class="stat-val" id="statCardNetIn" style="color:#4ade80">0 B/s</div>
+        <div class="stat-lbl" id="statCardNetInTotal">Total: 0 B</div>
+      </div>
+      <div class="stat-box" style="background:#1e293b">
+        <div class="stat-lbl">Upload (Out)</div>
+        <div class="stat-val" id="statCardNetOut" style="color:#38bdf8">0 B/s</div>
+        <div class="stat-lbl" id="statCardNetOutTotal">Total: 0 B</div>
+      </div>
+    </div>
+  </div>
+
+  <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:8px">
     <div style="font-size:12px;font-weight:700;margin-bottom:4px;color:#f8fafc">Active Proxy Node Connection</div>
     <div id="statCardActiveNode" style="font-size:12px;color:#cbd5e1">No proxy node currently active</div>
   </div>
@@ -8236,6 +8527,12 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
 
       <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoSite Download URL</div>
       <input id="geoSiteUrlInput" type="text" oninput="syncGeoSourceSelection()" placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat">
+
+      <div class="row" style="margin-bottom:8px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+          <input id="geoInsecureChk" type="checkbox" style="width:auto;margin:0"> Ignore SSL / TLS certificate errors
+        </label>
+      </div>
 
       <div class="row" style="margin-top:4px">
         <button id="btnUpdateGeo" class="btn-blue" style="flex:2" type="button" onclick="updateGeoDatabases()">Switch &amp; Update Geo Files</button>
@@ -8669,11 +8966,13 @@ function showTab(name) {
     if (tabEl) tabEl.className = (t === name) ? "tab active" : "tab";
     if (panelEl) panelEl.className = (t === name) ? "card" : "card hidden";
   }
+  if (name === "status") { refreshStatus(); }
   if (name === "dns") { loadDNS(); }
   if (name === "geo") { loadGeo(); }
   if (name === "apps") { loadApps(); }
   if (name === "config") { loadConfig(); }
   if (name === "logs") { loadLogs(); }
+  schedulePoll();
 }
 
 function setDNSField(id, val) {
@@ -8830,6 +9129,8 @@ function loadGeo() {
 
     document.getElementById("geoIpUrlInput").value = d.geoip_url || "";
     document.getElementById("geoSiteUrlInput").value = d.geosite_url || "";
+    var geoInsEl = document.getElementById("geoInsecureChk");
+    if (geoInsEl) geoInsEl.checked = !!d.insecure;
 
     installedGeoSource = d.installed_geo_source || d.geo_source || "";
     var badgeEl = document.getElementById("geoSourceBadge");
@@ -8891,7 +9192,8 @@ function saveGeo() {
     block_ips: parseLines("geoBlockIPs"),
     geo_source: selEl ? selEl.value : "",
     geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
-    geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
   };
   showMsg("Saving geo routing rules and updating engine...");
   req("POST", "/api/geo", body, function(code, text) {
@@ -8912,7 +9214,8 @@ function saveGeoSource() {
   var body = {
     geo_source: selEl ? selEl.value : "",
     geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
-    geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
   };
   showMsg("Saving geo ruleset source URLs...");
   req("POST", "/api/geo", body, function(code, text) {
@@ -8937,7 +9240,8 @@ function updateGeoDatabases() {
   var body = {
     geo_source: srcVal,
     geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
-    geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
   };
   req("POST", "/api/geo/update", body, function(code, text) {
     if (btn) { btn.disabled = false; }
@@ -9092,6 +9396,21 @@ function refreshStatus() {
     if (elCardPIDs) elCardPIDs.innerHTML = "M:" + d.daemon_pid + " | X:" + (d.xray_pid || "--");
     var elCardNet = document.getElementById("statCardNetMode");
     if (elCardNet) elCardNet.innerHTML = esc(d.net_mode || "--");
+
+    var tr = d.traffic || {};
+    var elNetIn = document.getElementById("statCardNetIn");
+    var elNetInTot = document.getElementById("statCardNetInTotal");
+    var elNetOut = document.getElementById("statCardNetOut");
+    var elNetOutTot = document.getElementById("statCardNetOutTotal");
+    var elNetIfs = document.getElementById("statCardNetIfs");
+    if (elNetIn) elNetIn.innerHTML = esc(tr.rx_speed_str || "0 B/s");
+    if (elNetInTot) elNetInTot.innerHTML = "Total: " + esc(tr.rx_total_str || "0 B");
+    if (elNetOut) elNetOut.innerHTML = esc(tr.tx_speed_str || "0 B/s");
+    if (elNetOutTot) elNetOutTot.innerHTML = "Total: " + esc(tr.tx_total_str || "0 B");
+    if (elNetIfs) {
+      var ifList = tr.interfaces || [];
+      elNetIfs.innerHTML = ifList.length ? esc(ifList.join(", ")) : (tr.available ? "Idle" : "N/A");
+    }
 
     var elCardNode = document.getElementById("statCardActiveNode");
     if (elCardNode) {
@@ -10315,10 +10634,20 @@ function duplicateEditNode() {
   });
 }
 
+function resetTrafficCounters() {
+  req("POST", "/api/traffic", {action: "reset"}, function(code) {
+    if (code === 200) {
+      showMsg("Traffic session counters reset.");
+      refreshStatus();
+    }
+  });
+}
+
 var pollTimer = null;
 function schedulePoll() {
   if (pollTimer) clearTimeout(pollTimer);
-  var delay = document.hidden ? 30000 : 4000;
+  var statusVisible = document.getElementById("p-status") && document.getElementById("p-status").className === "card";
+  var delay = document.hidden ? 30000 : (statusVisible ? 2000 : 4000);
   pollTimer = setTimeout(function() {
     refreshStatus();
     if (document.getElementById("p-logs").className === "card") { loadLogs(); }

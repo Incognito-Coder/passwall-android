@@ -4538,3 +4538,207 @@ func TestMultiSubscriptionAndActiveNodePreservation(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveNetworkSpeedParsingAndAPI(t *testing.T) {
+	tmp := setupIsolatedTestEnv(t)
+
+	origNetDev := ProcNetDevPath
+	origNetRoute := ProcNetRoutePath
+	mockNetDev := filepath.Join(tmp, "proc_net_dev")
+	mockNetRoute := filepath.Join(tmp, "proc_net_route")
+	ProcNetDevPath = mockNetDev
+	ProcNetRoutePath = mockNetRoute
+	t.Cleanup(func() {
+		ProcNetDevPath = origNetDev
+		ProcNetRoutePath = origNetRoute
+		resetTrafficStats()
+	})
+
+	// 1. Test /proc/net/dev parsing without default route:
+	// - ignores lo, ap0, rmnet_ipa0 (when rmnet_data0 present to avoid Qualcomm double count)
+	// - handles large counters with no space after ':'
+	netDevInitial := strings.Join([]string{
+		"Inter-|   Receive                                                |  Transmit",
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+		"    lo: 9999999   1000    0    0    0     0          0         0  9999999   1000    0    0    0     0       0          0",
+		"rmnet_ipa0: 5000000 500  0    0    0     0          0         0  1000000   100    0    0    0     0       0          0",
+		"rmnet_data0: 2000000 200 0    0    0     0          0         0   500000   100    0    0    0     0       0          0",
+		"   ap0: 1500000   150    0    0    0     0          0         0   800000   120    0    0    0     0       0          0",
+		" wlan0:1000000000 9000   0    0    0     0          0         0 250000000 4000   0    0    0     0       0          0",
+	}, "\n")
+	if err := os.WriteFile(mockNetDev, []byte(netDevInitial), 0644); err != nil {
+		t.Fatalf("write mock net/dev failed: %v", err)
+	}
+
+	ifs, names, ok := parseProcNetDev(mockNetDev, mockNetRoute)
+	if !ok {
+		t.Fatalf("expected parseProcNetDev ok=true")
+	}
+	if _, hasLo := ifs["lo"]; hasLo {
+		t.Fatalf("expected lo excluded")
+	}
+	if _, hasAP := ifs["ap0"]; hasAP {
+		t.Fatalf("expected hotspot ap0 excluded")
+	}
+	if _, hasIPA := ifs["rmnet_ipa0"]; hasIPA {
+		t.Fatalf("expected Qualcomm rmnet_ipa0 excluded when rmnet_data0 exists")
+	}
+	if ifs["wlan0"].rx != 1000000000 || ifs["wlan0"].tx != 250000000 {
+		t.Fatalf("unexpected wlan0 counters: %+v", ifs["wlan0"])
+	}
+	if len(names) != 2 || names[0] != "rmnet_data0" || names[1] != "wlan0" {
+		t.Fatalf("unexpected active WAN interfaces: %v", names)
+	}
+
+	// 2. Test default-route preference (/proc/net/route -> wlan0 only)
+	routeContent := strings.Join([]string{
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT",
+		"wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0",
+	}, "\n")
+	if err := os.WriteFile(mockNetRoute, []byte(routeContent), 0644); err != nil {
+		t.Fatalf("write mock net/route failed: %v", err)
+	}
+
+	resetTrafficStats()
+
+	// Advance counters across >50ms window (+204800 RX, +51200 TX)
+	time.Sleep(120 * time.Millisecond)
+	netDevNext := strings.Join([]string{
+		"Inter-|   Receive                                                |  Transmit",
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+		"    lo: 9999999   1000    0    0    0     0          0         0  9999999   1000    0    0    0     0       0          0",
+		" wlan0:1000204800 9100   0    0    0     0          0         0 250051200 4050   0    0    0     0       0          0",
+	}, "\n")
+	if err := os.WriteFile(mockNetDev, []byte(netDevNext), 0644); err != nil {
+		t.Fatalf("write updated net/dev failed: %v", err)
+	}
+
+	mux := buildWebMux()
+	rrSt := httptest.NewRecorder()
+	mux.ServeHTTP(rrSt, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rrSt.Code != http.StatusOK {
+		t.Fatalf("GET /api/status failed: %d", rrSt.Code)
+	}
+	var stResp struct {
+		Traffic TrafficStats `json:"traffic"`
+	}
+	if err := json.Unmarshal(rrSt.Body.Bytes(), &stResp); err != nil {
+		t.Fatalf("decode /api/status traffic failed: %v", err)
+	}
+	if !stResp.Traffic.Available || stResp.Traffic.RxBps <= 0 || stResp.Traffic.TxBps <= 0 {
+		t.Fatalf("expected positive live in/out speeds, got %+v", stResp.Traffic)
+	}
+	if stResp.Traffic.RxTotal != 204800 || stResp.Traffic.TxTotal != 51200 {
+		t.Fatalf("expected session rx_total=204800 tx_total=51200, got %+v", stResp.Traffic)
+	}
+	if len(stResp.Traffic.Interfaces) != 1 || stResp.Traffic.Interfaces[0] != "wlan0" {
+		t.Fatalf("expected default-route interface [wlan0], got %v", stResp.Traffic.Interfaces)
+	}
+
+	// 3. Test POST /api/traffic reset
+	rrReset := httptest.NewRecorder()
+	mux.ServeHTTP(rrReset, httptest.NewRequest(http.MethodPost, "/api/traffic", strings.NewReader(`{"action":"reset"}`)))
+	if rrReset.Code != http.StatusOK {
+		t.Fatalf("POST /api/traffic reset failed: %d", rrReset.Code)
+	}
+	var rstResp struct {
+		Traffic TrafficStats `json:"traffic"`
+	}
+	_ = json.Unmarshal(rrReset.Body.Bytes(), &rstResp)
+	if rstResp.Traffic.RxTotal != 0 || rstResp.Traffic.TxTotal != 0 {
+		t.Fatalf("expected reset totals 0, got %+v", rstResp.Traffic)
+	}
+
+	// 4. UI DOM elements present
+	for _, needle := range []string{
+		`id="statCardNetIn"`,
+		`id="statCardNetInTotal"`,
+		`id="statCardNetOut"`,
+		`id="statCardNetOutTotal"`,
+		`id="statCardNetIfs"`,
+		`id="btnResetTraffic"`,
+		`function resetTrafficCounters()`,
+	} {
+		if !strings.Contains(dashboardHTML, needle) {
+			t.Errorf("dashboardHTML missing live speed element %q", needle)
+		}
+	}
+}
+
+func TestGeoUpdateWithInsecureSSL(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	ipPayload := bytes.Repeat([]byte("GEOIP-TLS-TEST\n"), 150)
+	sitePayload := bytes.Repeat([]byte("GEOSITE-TLS-TEST\n"), 180)
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/geoip.dat":
+			_, _ = w.Write(ipPayload)
+		case "/geosite.dat":
+			_, _ = w.Write(sitePayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tlsSrv.Close()
+
+	mux := buildWebMux()
+	ipURL := tlsSrv.URL + "/geoip.dat"
+	siteURL := tlsSrv.URL + "/geosite.dat"
+
+	// 1. Default strict TLS rejects self-signed certificate
+	strictBody, _ := json.Marshal(map[string]interface{}{
+		"geo_source":  "custom",
+		"geoip_url":   ipURL,
+		"geosite_url": siteURL,
+		"insecure":    false,
+	})
+	rrFail := httptest.NewRecorder()
+	mux.ServeHTTP(rrFail, httptest.NewRequest(http.MethodPost, "/api/geo/update", bytes.NewReader(strictBody)))
+	if rrFail.Code != http.StatusInternalServerError {
+		t.Fatalf("expected TLS failure with insecure=false, got %d (%s)", rrFail.Code, rrFail.Body.String())
+	}
+
+	// 2. Persist insecure=true via /api/geo and verify /api/geo GET reflects it
+	saveGeoBody, _ := json.Marshal(map[string]interface{}{
+		"geo_source":  "custom",
+		"geoip_url":   ipURL,
+		"geosite_url": siteURL,
+		"insecure":    true,
+	})
+	rrSave := httptest.NewRecorder()
+	mux.ServeHTTP(rrSave, httptest.NewRequest(http.MethodPost, "/api/geo", bytes.NewReader(saveGeoBody)))
+	if rrSave.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo with insecure=true failed: %d %s", rrSave.Code, rrSave.Body.String())
+	}
+
+	rrGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrGet, httptest.NewRequest(http.MethodGet, "/api/geo", nil))
+	var getResp map[string]interface{}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &getResp)
+	if insec, _ := getResp["insecure"].(bool); !insec {
+		t.Fatalf("expected GET /api/geo insecure=true, got %#v", getResp["insecure"])
+	}
+
+	// 3. POST /api/geo/update (without re-sending insecure) inherits saved st.Geo.Insecure=true and succeeds
+	updBody, _ := json.Marshal(map[string]interface{}{
+		"geo_source":  "custom",
+		"geoip_url":   ipURL,
+		"geosite_url": siteURL,
+	})
+	rrOK := httptest.NewRecorder()
+	mux.ServeHTTP(rrOK, httptest.NewRequest(http.MethodPost, "/api/geo/update", bytes.NewReader(updBody)))
+	if rrOK.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo/update with persisted insecure=true failed: %d %s", rrOK.Code, rrOK.Body.String())
+	}
+	gotIP, _ := os.ReadFile(filepath.Join(AssetDir, "geoip.dat"))
+	gotSite, _ := os.ReadFile(filepath.Join(AssetDir, "geosite.dat"))
+	if !bytes.Equal(gotIP, ipPayload) || !bytes.Equal(gotSite, sitePayload) {
+		t.Fatalf("downloaded geoip/geosite bytes do not match TLS server payloads")
+	}
+
+	// 4. UI checkbox element present
+	if !strings.Contains(dashboardHTML, `id="geoInsecureChk"`) {
+		t.Errorf("dashboardHTML missing geoInsecureChk checkbox")
+	}
+}
