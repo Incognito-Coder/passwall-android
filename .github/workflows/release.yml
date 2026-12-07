@@ -18,6 +18,15 @@ on:
         description: 'Optional module versionCode (e.g. 126, leave empty to auto-derive)'
         required: false
         default: ''
+      geo_source:
+        description: 'Bundled Geo rules source (chocolate4u, fdeghy, or loyalsoldier)'
+        required: false
+        default: 'chocolate4u'
+        type: choice
+        options:
+          - chocolate4u
+          - fdeghy
+          - loyalsoldier
 
 permissions:
   contents: write
@@ -61,6 +70,7 @@ jobs:
           XRAY_VER: ${{ steps.xray.outputs.tag }}
           INPUT_MOD_VER: ${{ github.event.inputs.module_version }}
           INPUT_MOD_CODE: ${{ github.event.inputs.module_version_code }}
+          GEO_SOURCE: ${{ github.event.inputs.geo_source || 'chocolate4u' }}
         run: |
           if [ -n "$INPUT_MOD_VER" ]; then
             MOD_VER="$INPUT_MOD_VER"
@@ -85,7 +95,7 @@ jobs:
           echo "MOD_CODE=${MOD_CODE}" >> "$GITHUB_ENV"
           echo "Building module version: ${MOD_VER} (versionCode: ${MOD_CODE})..."
           chmod +x build.sh
-          ./build.sh "${MOD_VER}" "${MOD_CODE}" "${XRAY_VER}" all
+          ./build.sh "${MOD_VER}" "${MOD_CODE}" "${XRAY_VER}" all "${GEO_SOURCE}"
           ls -lh "passwall-android-${MOD_VER}-"*.zip
 
       - name: Publish GitHub Release

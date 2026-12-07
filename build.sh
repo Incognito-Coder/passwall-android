@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Allow passing version, versionCode, xray version, and build target via args or env:
-# Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET]
+# Allow passing version, versionCode, xray version, build target, and geo rules source via args or env:
+# Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE]
 # BUILD_TARGET: all (default: universal + arm64-v8a + armeabi-v7a), universal, arm64-v8a, armeabi-v7a
+# GEO_SOURCE:   chocolate4u (default), fdeghy, loyalsoldier
 MOD_VERSION="${1:-${MOD_VERSION:-v1.2.6}}"
 MOD_VERSION_CODE="${2:-${MOD_VERSION_CODE:-}}"
 XRAY_VER="${3:-${XRAY_VER:-v26.11.9}}"
 BUILD_TARGET="${4:-${BUILD_TARGET:-all}}"
+GEO_SOURCE="${5:-${GEO_SOURCE:-chocolate4u}}"
 
 if [ -z "${MOD_VERSION_CODE}" ]; then
   if [[ "${MOD_VERSION}" =~ ^v?([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
@@ -47,14 +49,34 @@ case "${BUILD_TARGET}" in
     ;;
 esac
 
+case "${GEO_SOURCE}" in
+  chocolate4u|iran)
+    GEO_SOURCE="chocolate4u"
+    GEO_REPO="Chocolate4U/Iran-v2ray-rules"
+    ;;
+  fdeghy)
+    GEO_SOURCE="fdeghy"
+    GEO_REPO="FDeghy/Iran-v2ray-rules"
+    ;;
+  loyalsoldier|v2fly)
+    GEO_SOURCE="loyalsoldier"
+    GEO_REPO="Loyalsoldier/v2ray-rules-dat"
+    ;;
+  *)
+    echo "Unsupported GEO_SOURCE '${GEO_SOURCE}' (expected: chocolate4u, fdeghy, loyalsoldier)" >&2
+    exit 1
+    ;;
+esac
+
 CACHE_DIR=".cache/downloads/${XRAY_VER}"
+GEO_CACHE_DIR=".cache/downloads/geo/${GEO_SOURCE}"
 COMMON_DIR="dist/common"
 
-echo "Building Passwall Android version: ${MOD_VERSION} (versionCode: ${MOD_VERSION_CODE}, target: ${BUILD_TARGET}, author: Incognito-Coder)"
+echo "Building Passwall Android version: ${MOD_VERSION} (versionCode: ${MOD_VERSION_CODE}, target: ${BUILD_TARGET}, geo: ${GEO_REPO}, author: Incognito-Coder)"
 
 rm -rf dist tmp_dl
 rm -f "passwall-android-${MOD_VERSION}-"*.zip "passwall-android-${MOD_VERSION}-"*.zip.sha256
-mkdir -p "$COMMON_DIR/bin" "$COMMON_DIR/config" "${CACHE_DIR}/arm" "${CACHE_DIR}/arm64" .cache/downloads
+mkdir -p "$COMMON_DIR/bin" "$COMMON_DIR/config" "${CACHE_DIR}/arm" "${CACHE_DIR}/arm64" "${GEO_CACHE_DIR}" .cache/downloads
 
 update_module_prop() {
   local prop_file="$1"
@@ -76,10 +98,10 @@ prepare_arch() {
   # 1. Cross-compile static passwall-droid binary
   if [ -n "$goarm" ]; then
     GOOS=linux GOARCH="$goarch" GOARM="$goarm" CGO_ENABLED=0 \
-      go build -ldflags="-s -w -X main.AppVersion=${MOD_VERSION}" -o "$out_arch_dir/passwall-droid" .
+      go build -ldflags="-s -w -X main.AppVersion=${MOD_VERSION} -X main.DefaultGeoSource=${GEO_SOURCE}" -o "$out_arch_dir/passwall-droid" .
   else
     GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 \
-      go build -ldflags="-s -w -X main.AppVersion=${MOD_VERSION}" -o "$out_arch_dir/passwall-droid" .
+      go build -ldflags="-s -w -X main.AppVersion=${MOD_VERSION} -X main.DefaultGeoSource=${GEO_SOURCE}" -o "$out_arch_dir/passwall-droid" .
   fi
 
   # 2. Download official Xray-core binary (with local caching)
@@ -102,20 +124,20 @@ if [ "$NEED_ARM64" = true ]; then
 fi
 rm -rf tmp_dl
 
-# 3. Download enhanced Iran/CN/AdBlock geoip.dat & geosite.dat rulesets (with local caching)
-if [ ! -f ".cache/downloads/geoip.dat" ]; then
-  echo "Downloading geoip.dat ruleset..."
-  curl -fL "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat" -o ".cache/downloads/geoip.dat"
+# 3. Download geoip.dat & geosite.dat rulesets for the selected GEO_SOURCE (with per-source caching)
+if [ ! -f "${GEO_CACHE_DIR}/geoip.dat" ]; then
+  echo "Downloading geoip.dat ruleset from ${GEO_REPO}..."
+  curl -fL "https://github.com/${GEO_REPO}/releases/latest/download/geoip.dat" -o "${GEO_CACHE_DIR}/geoip.dat"
 fi
 
-if [ ! -f ".cache/downloads/geosite.dat" ]; then
-  echo "Downloading geosite.dat ruleset..."
-  curl -fL "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat" -o ".cache/downloads/geosite.dat"
+if [ ! -f "${GEO_CACHE_DIR}/geosite.dat" ]; then
+  echo "Downloading geosite.dat ruleset from ${GEO_REPO}..."
+  curl -fL "https://github.com/${GEO_REPO}/releases/latest/download/geosite.dat" -o "${GEO_CACHE_DIR}/geosite.dat"
 fi
 
 # Single copy in bin/ alongside the xray binary to prevent duplicate asset inflation
-cp ".cache/downloads/geoip.dat" "$COMMON_DIR/bin/geoip.dat"
-cp ".cache/downloads/geosite.dat" "$COMMON_DIR/bin/geosite.dat"
+cp "${GEO_CACHE_DIR}/geoip.dat" "$COMMON_DIR/bin/geoip.dat"
+cp "${GEO_CACHE_DIR}/geosite.dat" "$COMMON_DIR/bin/geosite.dat"
 
 # 4. Copy Magisk/KernelSU module scripts and base configuration into shared staging
 cp -pR module/* "$COMMON_DIR/"

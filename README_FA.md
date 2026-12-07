@@ -118,9 +118,9 @@
   - **Block:** دامنه‌ها و آی‌پی‌هایی که باید کاملاً مسدود شوند.
   با زدن دکمه **Save & Apply Geo Rules** تنظیمات بلافاصله ذخیره و اعمال می‌شوند.
 - **فایل‌های دیتابیس (`geoip.dat` و `geosite.dat`):**
-  - مشاهده حجم و آخرین زمان تغییر فایل‌ها.
-  - انتخاب پریست‌های آماده دیتابیس ایران (Chocolate4U) یا بین‌المللی (Loyalsoldier).
-  - کلیک روی **Update Geo Files** برای دانلود مستقیم آخرین نسخه رول‌ها از گیت‌هاب از طریق اینترنت آزاد دستگاه بدون قطعی پروکسی.
+  - مشاهده حجم، منبع نصب‌شده و آخرین زمان تغییر فایل‌ها.
+  - جابه‌جایی سریع بین پریست‌های **ایران (Chocolate4U)** (`Chocolate4U/Iran-v2ray-rules`)، **ایران (FDeghy)** (`FDeghy/Iran-v2ray-rules`) و **بین‌المللی (Loyalsoldier)** یا وارد کردن لینک دانلود دلخواه.
+  - کلیک روی **Switch & Update Geo Files** / **Update Geo Files** برای دانلود مستقیم آخرین نسخه رول‌ها از گیت‌هاب از طریق اینترنت آزاد دستگاه بدون قطعی پروکسی.
 
 ---
 
@@ -169,8 +169,8 @@ chmod +x build.sh
 # یا بیلد با مشخص کردن نسخه و versionCode دلخواه:
 ./build.sh v1.2.6 126
 
-# یا با متغیرهای محیطی:
-MOD_VERSION=v1.2.6 MOD_VERSION_CODE=126 ./build.sh
+# یا با متغیرهای محیطی (از جمله انتخاب منبع FDeghy به جای Chocolate4U):
+MOD_VERSION=v1.2.6 MOD_VERSION_CODE=126 GEO_SOURCE=fdeghy ./build.sh
 ```
 
 در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.2.6 && git push origin v1.2.6`)، اکشن گیت‌هاب به طور خودکار بیلد دوتایی ARMv7 و ARM64 را به همراه هسته Xray و دیتابیس‌های ژئو ساخته و فایل زیپ ماژول را در Release منتشر می‌کند.
@@ -183,8 +183,11 @@ MOD_VERSION=v1.2.6 MOD_VERSION_CODE=126 ./build.sh
 su -c passwall status        # مشاهده وضعیت سرویس و پورت‌ها
 su -c passwall stop          # متوقف کردن سرویس و پاکسازی فایروال
 su -c passwall start         # اجرای سرویس پروکسی
-su -c passwall reset-config  # بازنشانی کانفیگ پایه به حالت پیش‌فرض
-su -c passwall update-geo    # آپدیت پایگاه‌های داده geoip و geosite
+su -c passwall reset-config            # بازنشانی کانفیگ پایه به حالت پیش‌فرض
+su -c passwall geo-source              # مشاهده منبع فعلی دیتابیس‌های ژئو
+su -c passwall update-geo              # آپدیت پایگاه‌های داده geoip و geosite از منبع فعلی
+su -c passwall update-geo fdeghy       # تغییر منبع به FDeghy/Iran-v2ray-rules و آپدیت
+su -c passwall update-geo chocolate4u  # تغییر منبع به Chocolate4U/Iran-v2ray-rules و آپدیت
 ```
 
 مسیر لاگ‌ها: `/data/adb/passwall-android.log`  

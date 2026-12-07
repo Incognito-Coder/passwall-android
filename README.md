@@ -122,9 +122,9 @@ Fine-tune Layer 7 routing policies and geosite/geoip database rulesets:
   - **Block Domains & IPs:** Always dropped/blackholed.
   Tap **Save & Apply Geo Rules** to update routing rules.
 - **Geo Database Files (`geoip.dat` & `geosite.dat`):**
-  - View live file existence, size (MB), and last modified timestamp for both databases.
-  - Choose between **Iran Rules (Chocolate4U)** or **Global Rules (Loyalsoldier)** presets, or specify custom download URLs.
-  - Tap **Update Geo Files** to download the latest dat files directly over WAN without disconnecting your existing proxy session.
+  - View live file existence, size (MB), installed ruleset provider, and last modified timestamp for both databases.
+  - Switch seamlessly between **Iran Rules (Chocolate4U)** (`Chocolate4U/Iran-v2ray-rules`), **Iran Rules (FDeghy)** (`FDeghy/Iran-v2ray-rules`), and **Global Rules (Loyalsoldier)** (`Loyalsoldier/v2ray-rules-dat`) presets, or specify custom download URLs.
+  - Tap **Switch & Update Geo Files** (or **Update Geo Files**) to download the latest dat files directly over WAN without disconnecting your existing proxy session.
 
 ---
 
@@ -163,11 +163,11 @@ chmod +x build.sh
 # Or pass custom version and versionCode as build arguments:
 ./build.sh v1.3.0 130
 
-# Or via environment variables:
-MOD_VERSION=v1.3.0 MOD_VERSION_CODE=130 ./build.sh
+# Or via environment variables (including bundling FDeghy/Iran-v2ray-rules instead of Chocolate4U):
+MOD_VERSION=v1.3.0 MOD_VERSION_CODE=130 GEO_SOURCE=fdeghy ./build.sh
 ```
 
-When pushing a Git tag (e.g. `git tag v1.2.1 && git push origin v1.2.1`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `121`), updates `module.prop`, builds universal ARMv7 & ARM64 binaries along with `XTLS/Xray-core` and `Chocolate4U/Iran-v2ray-rules` (`geoip.dat` & `geosite.dat`), and publishes a new GitHub Release.
+When pushing a Git tag (e.g. `git tag v1.2.1 && git push origin v1.2.1`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `121`), updates `module.prop`, builds universal ARMv7 & ARM64 binaries along with `XTLS/Xray-core` and `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` via `workflow_dispatch`) (`geoip.dat` & `geosite.dat`), and publishes a new GitHub Release.
 
 ## CLI Usage (ADB / Termux)
 
@@ -176,7 +176,10 @@ su -c passwall status
 su -c passwall stop
 su -c passwall start
 su -c passwall reset-config
-su -c passwall update-geo
+su -c passwall geo-source                  # Inspect configured & installed geo source
+su -c passwall update-geo                  # Update geoip.dat & geosite.dat from configured source
+su -c passwall update-geo fdeghy           # Switch to FDeghy/Iran-v2ray-rules and update
+su -c passwall update-geo chocolate4u      # Switch to Chocolate4U/Iran-v2ray-rules and update
 ```
 
 ## Author

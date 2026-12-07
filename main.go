@@ -36,7 +36,8 @@ var (
 	PidFile       = "/dev/passwall-droid.pid"
 	PackagesFile  = "/data/system/packages.list"
 	WebListenAddr = "0.0.0.0:9090"
-	AppVersion    = "v1.2.6"
+	AppVersion       = "v1.2.6"
+	DefaultGeoSource = "chocolate4u"
 
 	PersistDir        = "/data/adb/passwall"
 	PersistBaseConfig = PersistDir + "/config.json"
@@ -261,21 +262,158 @@ func combinedTopLevelQueryStrategy(directQS, remoteQS string) string {
 	return "UseIP"
 }
 
+type GeoPreset struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Repo       string `json:"repo"`
+	GeoIPURL   string `json:"geoip_url"`
+	GeoSiteURL string `json:"geosite_url"`
+}
+
+var geoPresets = []GeoPreset{
+	{
+		ID:         "chocolate4u",
+		Label:      "Iran Rules (Chocolate4U)",
+		Repo:       "Chocolate4U/Iran-v2ray-rules",
+		GeoIPURL:   "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+		GeoSiteURL: "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat",
+	},
+	{
+		ID:         "fdeghy",
+		Label:      "Iran Rules (FDeghy)",
+		Repo:       "FDeghy/Iran-v2ray-rules",
+		GeoIPURL:   "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+		GeoSiteURL: "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat",
+	},
+	{
+		ID:         "loyalsoldier",
+		Label:      "Global Rules (Loyalsoldier)",
+		Repo:       "Loyalsoldier/v2ray-rules-dat",
+		GeoIPURL:   "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+		GeoSiteURL: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
+	},
+}
+
+func normalizeGeoPresetID(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "chocolate4u", "iran":
+		return "chocolate4u"
+	case "fdeghy":
+		return "fdeghy"
+	case "loyalsoldier", "v2fly":
+		return "loyalsoldier"
+	case "custom":
+		return "custom"
+	}
+	return ""
+}
+
+func lookupGeoPreset(id string) (GeoPreset, bool) {
+	norm := normalizeGeoPresetID(id)
+	for _, p := range geoPresets {
+		if p.ID == norm {
+			return p, true
+		}
+	}
+	return GeoPreset{}, false
+}
+
+func defaultGeoPreset() GeoPreset {
+	if p, ok := lookupGeoPreset(DefaultGeoSource); ok {
+		return p
+	}
+	return geoPresets[0]
+}
+
+func detectGeoSourceFromURLs(geoIPURL, geoSiteURL string) string {
+	ipTrim := strings.TrimSpace(geoIPURL)
+	siteTrim := strings.TrimSpace(geoSiteURL)
+	for _, p := range geoPresets {
+		if ipTrim == p.GeoIPURL && siteTrim == p.GeoSiteURL {
+			return p.ID
+		}
+	}
+	return "custom"
+}
+
+func resolveGeoTargets(source, geoIPURL, geoSiteURL string, current GeoConfig) (string, string, string, error) {
+	rawSource := strings.TrimSpace(source)
+	normSource := normalizeGeoPresetID(rawSource)
+	if rawSource != "" && normSource == "" {
+		return "", "", "", fmt.Errorf("invalid geo_source %q (expected chocolate4u, fdeghy, loyalsoldier, or custom)", rawSource)
+	}
+
+	ipTrim := strings.TrimSpace(geoIPURL)
+	siteTrim := strings.TrimSpace(geoSiteURL)
+	def := defaultGeoPreset()
+
+	if ipTrim == "" && siteTrim == "" {
+		if p, ok := lookupGeoPreset(normSource); ok {
+			return p.ID, p.GeoIPURL, p.GeoSiteURL, nil
+		}
+		ipTrim = strings.TrimSpace(current.GeoIPURL)
+		siteTrim = strings.TrimSpace(current.GeoSiteURL)
+		if ipTrim == "" {
+			ipTrim = def.GeoIPURL
+		}
+		if siteTrim == "" {
+			siteTrim = def.GeoSiteURL
+		}
+		return detectGeoSourceFromURLs(ipTrim, siteTrim), ipTrim, siteTrim, nil
+	}
+
+	if ipTrim == "" {
+		if p, ok := lookupGeoPreset(normSource); ok {
+			ipTrim = p.GeoIPURL
+		} else if strings.TrimSpace(current.GeoIPURL) != "" {
+			ipTrim = strings.TrimSpace(current.GeoIPURL)
+		} else {
+			ipTrim = def.GeoIPURL
+		}
+	}
+	if siteTrim == "" {
+		if p, ok := lookupGeoPreset(normSource); ok {
+			siteTrim = p.GeoSiteURL
+		} else if strings.TrimSpace(current.GeoSiteURL) != "" {
+			siteTrim = strings.TrimSpace(current.GeoSiteURL)
+		} else {
+			siteTrim = def.GeoSiteURL
+		}
+	}
+	return detectGeoSourceFromURLs(ipTrim, siteTrim), ipTrim, siteTrim, nil
+}
+
 type GeoConfig struct {
-	BypassIran     *bool    `json:"bypass_iran,omitempty"`
-	BypassCN       *bool    `json:"bypass_cn,omitempty"`
-	BlockAds       *bool    `json:"block_ads,omitempty"`
-	DomainStrategy string   `json:"domain_strategy,omitempty"` // "AsIs", "IPIfNonMatch", "IPOnDemand"
-	DomainMatcher  string   `json:"domain_matcher,omitempty"`  // "hybrid", "linear"
-	DirectDomains  []string `json:"direct_domains"`
-	DirectIPs      []string `json:"direct_ips"`
-	ProxyDomains   []string `json:"proxy_domains"`
-	ProxyIPs       []string `json:"proxy_ips"`
-	BlockDomains   []string `json:"block_domains"`
-	BlockIPs       []string `json:"block_ips"`
-	GeoIPURL       string   `json:"geoip_url"`
-	GeoSiteURL     string   `json:"geosite_url"`
-	LastGeoUpdate  string   `json:"last_geo_update"`
+	BypassIran         *bool    `json:"bypass_iran,omitempty"`
+	BypassCN           *bool    `json:"bypass_cn,omitempty"`
+	BlockAds           *bool    `json:"block_ads,omitempty"`
+	DomainStrategy     string   `json:"domain_strategy,omitempty"` // "AsIs", "IPIfNonMatch", "IPOnDemand"
+	DomainMatcher      string   `json:"domain_matcher,omitempty"`  // "hybrid", "linear"
+	DirectDomains      []string `json:"direct_domains"`
+	DirectIPs          []string `json:"direct_ips"`
+	ProxyDomains       []string `json:"proxy_domains"`
+	ProxyIPs           []string `json:"proxy_ips"`
+	BlockDomains       []string `json:"block_domains"`
+	BlockIPs           []string `json:"block_ips"`
+	GeoSource          string   `json:"geo_source,omitempty"`
+	InstalledGeoSource string   `json:"installed_geo_source,omitempty"`
+	GeoIPURL           string   `json:"geoip_url"`
+	GeoSiteURL         string   `json:"geosite_url"`
+	LastGeoUpdate      string   `json:"last_geo_update"`
+}
+
+func (g GeoConfig) EffectiveGeoSource() string {
+	return detectGeoSourceFromURLs(g.GeoIPURL, g.GeoSiteURL)
+}
+
+func (g GeoConfig) EffectiveInstalledGeoSource() string {
+	if norm := normalizeGeoPresetID(g.InstalledGeoSource); norm != "" {
+		return norm
+	}
+	if strings.TrimSpace(g.LastGeoUpdate) != "" {
+		return detectGeoSourceFromURLs(g.GeoIPURL, g.GeoSiteURL)
+	}
+	return defaultGeoPreset().ID
 }
 
 func isValidDomainStrategy(s string) bool {
@@ -2248,11 +2386,34 @@ func sanitizePanelState(st *PanelState) {
 	if st.Geo.BlockIPs == nil {
 		st.Geo.BlockIPs = []string{}
 	}
-	if st.Geo.GeoIPURL == "" {
-		st.Geo.GeoIPURL = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat"
-	}
-	if st.Geo.GeoSiteURL == "" {
-		st.Geo.GeoSiteURL = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+	defGeo := defaultGeoPreset()
+	reqGeoSource := normalizeGeoPresetID(st.Geo.GeoSource)
+	if strings.TrimSpace(st.Geo.GeoIPURL) == "" && strings.TrimSpace(st.Geo.GeoSiteURL) == "" {
+		if p, ok := lookupGeoPreset(reqGeoSource); ok {
+			st.Geo.GeoSource = p.ID
+			st.Geo.GeoIPURL = p.GeoIPURL
+			st.Geo.GeoSiteURL = p.GeoSiteURL
+		} else {
+			st.Geo.GeoSource = defGeo.ID
+			st.Geo.GeoIPURL = defGeo.GeoIPURL
+			st.Geo.GeoSiteURL = defGeo.GeoSiteURL
+		}
+	} else {
+		if strings.TrimSpace(st.Geo.GeoIPURL) == "" {
+			if p, ok := lookupGeoPreset(reqGeoSource); ok {
+				st.Geo.GeoIPURL = p.GeoIPURL
+			} else {
+				st.Geo.GeoIPURL = defGeo.GeoIPURL
+			}
+		}
+		if strings.TrimSpace(st.Geo.GeoSiteURL) == "" {
+			if p, ok := lookupGeoPreset(reqGeoSource); ok {
+				st.Geo.GeoSiteURL = p.GeoSiteURL
+			} else {
+				st.Geo.GeoSiteURL = defGeo.GeoSiteURL
+			}
+		}
+		st.Geo.GeoSource = detectGeoSourceFromURLs(st.Geo.GeoIPURL, st.Geo.GeoSiteURL)
 	}
 }
 
@@ -3726,19 +3887,29 @@ func downloadGeoFile(fileURL, targetPath string) (int64, error) {
 	return n, nil
 }
 
+func replaceFileFromStage(stagePath, targetPath string) error {
+	if err := os.Rename(stagePath, targetPath); err != nil {
+		data, readErr := os.ReadFile(stagePath)
+		if readErr != nil {
+			return err
+		}
+		if writeErr := writeSyncedFile(targetPath, data); writeErr != nil {
+			return writeErr
+		}
+		_ = os.Remove(stagePath)
+	}
+	return nil
+}
+
 func updateGeoAssets(geoIPURL, geoSiteURL string) error {
+	return updateGeoAssetsWithSource("", geoIPURL, geoSiteURL)
+}
+
+func updateGeoAssetsWithSource(geoSource, geoIPURL, geoSiteURL string) error {
 	st := loadState()
-	if strings.TrimSpace(geoIPURL) == "" {
-		geoIPURL = st.Geo.GeoIPURL
-	}
-	if strings.TrimSpace(geoIPURL) == "" {
-		geoIPURL = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat"
-	}
-	if strings.TrimSpace(geoSiteURL) == "" {
-		geoSiteURL = st.Geo.GeoSiteURL
-	}
-	if strings.TrimSpace(geoSiteURL) == "" {
-		geoSiteURL = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+	resolvedSource, resolvedIPURL, resolvedSiteURL, err := resolveGeoTargets(geoSource, geoIPURL, geoSiteURL, st.Geo)
+	if err != nil {
+		return err
 	}
 
 	assetDir := getAssetDir()
@@ -3746,20 +3917,33 @@ func updateGeoAssets(geoIPURL, geoSiteURL string) error {
 
 	geoipTarget := filepath.Join(assetDir, "geoip.dat")
 	geositeTarget := filepath.Join(assetDir, "geosite.dat")
+	geoipStage := geoipTarget + ".new"
+	geositeStage := geositeTarget + ".new"
+	defer func() {
+		_ = os.Remove(geoipStage)
+		_ = os.Remove(geositeStage)
+	}()
 
-	log.Printf("[passwall-droid] downloading geoip from %s", geoIPURL)
-	nIP, err := downloadGeoFile(geoIPURL, geoipTarget)
+	log.Printf("[passwall-droid] downloading geoip (%s) from %s", resolvedSource, resolvedIPURL)
+	nIP, err := downloadGeoFile(resolvedIPURL, geoipStage)
 	if err != nil {
 		return fmt.Errorf("failed downloading geoip.dat: %w", err)
 	}
 
-	log.Printf("[passwall-droid] downloading geosite from %s", geoSiteURL)
-	nSite, err := downloadGeoFile(geoSiteURL, geositeTarget)
+	log.Printf("[passwall-droid] downloading geosite (%s) from %s", resolvedSource, resolvedSiteURL)
+	nSite, err := downloadGeoFile(resolvedSiteURL, geositeStage)
 	if err != nil {
 		return fmt.Errorf("failed downloading geosite.dat: %w", err)
 	}
 
-	log.Printf("[passwall-droid] geo assets updated successfully (geoip: %d bytes, geosite: %d bytes)", nIP, nSite)
+	if err := replaceFileFromStage(geoipStage, geoipTarget); err != nil {
+		return fmt.Errorf("failed installing geoip.dat: %w", err)
+	}
+	if err := replaceFileFromStage(geositeStage, geositeTarget); err != nil {
+		return fmt.Errorf("failed installing geosite.dat: %w", err)
+	}
+
+	log.Printf("[passwall-droid] geo assets updated successfully (source: %s, geoip: %d bytes, geosite: %d bytes)", resolvedSource, nIP, nSite)
 
 	if _, err := os.Stat(PersistDir); err == nil {
 		if data, err := os.ReadFile(geoipTarget); err == nil {
@@ -3770,8 +3954,10 @@ func updateGeoAssets(geoIPURL, geoSiteURL string) error {
 		}
 	}
 
-	st.Geo.GeoIPURL = geoIPURL
-	st.Geo.GeoSiteURL = geoSiteURL
+	st.Geo.GeoSource = resolvedSource
+	st.Geo.InstalledGeoSource = resolvedSource
+	st.Geo.GeoIPURL = resolvedIPURL
+	st.Geo.GeoSiteURL = resolvedSiteURL
 	st.Geo.LastGeoUpdate = time.Now().Format("2006-01-02 15:04:05")
 	_ = saveState(st)
 
@@ -5210,21 +5396,24 @@ func buildWebMux() *http.ServeMux {
 		if r.Method == http.MethodGet {
 			st := loadState()
 			resp := map[string]interface{}{
-				"bypass_iran":     st.Geo.IsBypassIran(),
-				"bypass_cn":       st.Geo.IsBypassCN(),
-				"block_ads":       st.Geo.IsBlockAds(),
-				"domain_strategy": st.Geo.EffectiveDomainStrategy(),
-				"domain_matcher":  st.Geo.EffectiveDomainMatcher(),
-				"direct_domains":  st.Geo.DirectDomains,
-				"direct_ips":      st.Geo.DirectIPs,
-				"proxy_domains":   st.Geo.ProxyDomains,
-				"proxy_ips":       st.Geo.ProxyIPs,
-				"block_domains":   st.Geo.BlockDomains,
-				"block_ips":       st.Geo.BlockIPs,
-				"geoip_url":       st.Geo.GeoIPURL,
-				"geosite_url":     st.Geo.GeoSiteURL,
-				"last_geo_update": st.Geo.LastGeoUpdate,
-				"assets":          getGeoAssetInfo(),
+				"bypass_iran":          st.Geo.IsBypassIran(),
+				"bypass_cn":            st.Geo.IsBypassCN(),
+				"block_ads":            st.Geo.IsBlockAds(),
+				"domain_strategy":      st.Geo.EffectiveDomainStrategy(),
+				"domain_matcher":       st.Geo.EffectiveDomainMatcher(),
+				"direct_domains":       st.Geo.DirectDomains,
+				"direct_ips":           st.Geo.DirectIPs,
+				"proxy_domains":        st.Geo.ProxyDomains,
+				"proxy_ips":            st.Geo.ProxyIPs,
+				"block_domains":        st.Geo.BlockDomains,
+				"block_ips":            st.Geo.BlockIPs,
+				"geo_source":           st.Geo.EffectiveGeoSource(),
+				"installed_geo_source": st.Geo.EffectiveInstalledGeoSource(),
+				"geo_presets":          geoPresets,
+				"geoip_url":            st.Geo.GeoIPURL,
+				"geosite_url":          st.Geo.GeoSiteURL,
+				"last_geo_update":      st.Geo.LastGeoUpdate,
+				"assets":               getGeoAssetInfo(),
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 			return
@@ -5242,6 +5431,7 @@ func buildWebMux() *http.ServeMux {
 				ProxyIPs       []string `json:"proxy_ips"`
 				BlockDomains   []string `json:"block_domains"`
 				BlockIPs       []string `json:"block_ips"`
+				GeoSource      string   `json:"geo_source"`
 				GeoIPURL       string   `json:"geoip_url"`
 				GeoSiteURL     string   `json:"geosite_url"`
 			}
@@ -5261,6 +5451,12 @@ func buildWebMux() *http.ServeMux {
 				return
 			}
 			st := loadState()
+			resolvedSource, resolvedIPURL, resolvedSiteURL, err := resolveGeoTargets(req.GeoSource, req.GeoIPURL, req.GeoSiteURL, st.Geo)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
 			if req.BypassIran != nil {
 				st.Geo.BypassIran = req.BypassIran
 			}
@@ -5294,21 +5490,18 @@ func buildWebMux() *http.ServeMux {
 			if req.BlockIPs != nil {
 				st.Geo.BlockIPs = sanitizeStringList(req.BlockIPs)
 			}
-			if strings.TrimSpace(req.GeoIPURL) != "" {
-				st.Geo.GeoIPURL = strings.TrimSpace(req.GeoIPURL)
-			}
-			if strings.TrimSpace(req.GeoSiteURL) != "" {
-				st.Geo.GeoSiteURL = strings.TrimSpace(req.GeoSiteURL)
-			}
+			st.Geo.GeoSource = resolvedSource
+			st.Geo.GeoIPURL = resolvedIPURL
+			st.Geo.GeoSiteURL = resolvedSiteURL
 			sanitizePanelState(&st)
 			if err := saveState(st); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 				return
 			}
-			log.Printf("[passwall-droid] updated geo routing rules (bypass_iran=%v bypass_cn=%v block_ads=%v domain_strategy=%s domain_matcher=%s)",
+			log.Printf("[passwall-droid] updated geo routing rules (bypass_iran=%v bypass_cn=%v block_ads=%v domain_strategy=%s domain_matcher=%s geo_source=%s)",
 				st.Geo.IsBypassIran(), st.Geo.IsBypassCN(), st.Geo.IsBlockAds(),
-				st.Geo.EffectiveDomainStrategy(), st.Geo.EffectiveDomainMatcher())
+				st.Geo.EffectiveDomainStrategy(), st.Geo.EffectiveDomainMatcher(), st.Geo.EffectiveGeoSource())
 
 			engineMu.Lock()
 			active := engineActive
@@ -5316,7 +5509,13 @@ func buildWebMux() *http.ServeMux {
 			if active {
 				_ = restartProxyEngine()
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":               "ok",
+				"geo_source":           st.Geo.EffectiveGeoSource(),
+				"installed_geo_source": st.Geo.EffectiveInstalledGeoSource(),
+				"geoip_url":            st.Geo.GeoIPURL,
+				"geosite_url":          st.Geo.GeoSiteURL,
+			})
 			return
 		}
 		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
@@ -5329,19 +5528,35 @@ func buildWebMux() *http.ServeMux {
 			return
 		}
 		var req struct {
+			GeoSource  string `json:"geo_source"`
 			GeoIPURL   string `json:"geoip_url"`
 			GeoSiteURL string `json:"geosite_url"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Invalid request body: " + err.Error()})
+			return
+		}
+		if s := strings.TrimSpace(req.GeoSource); s != "" && normalizeGeoPresetID(s) == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("invalid geo_source %q (expected chocolate4u, fdeghy, loyalsoldier, or custom)", s)})
+			return
+		}
 
-		if err := updateGeoAssets(req.GeoIPURL, req.GeoSiteURL); err != nil {
+		if err := updateGeoAssetsWithSource(req.GeoSource, req.GeoIPURL, req.GeoSiteURL); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
+		st := loadState()
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"status": "ok",
-			"assets": getGeoAssetInfo(),
+			"status":               "ok",
+			"geo_source":           st.Geo.EffectiveGeoSource(),
+			"installed_geo_source": st.Geo.EffectiveInstalledGeoSource(),
+			"geoip_url":            st.Geo.GeoIPURL,
+			"geosite_url":          st.Geo.GeoSiteURL,
+			"last_geo_update":      st.Geo.LastGeoUpdate,
+			"assets":               getGeoAssetInfo(),
 		})
 	})
 
@@ -5842,9 +6057,47 @@ func main() {
 		}
 		return
 
+	case "geo-source":
+		if len(os.Args) < 3 || strings.TrimSpace(os.Args[2]) == "" {
+			st := loadState()
+			fmt.Printf("Configured Geo Source: %s\n", st.Geo.EffectiveGeoSource())
+			fmt.Printf("Installed Geo Source:  %s\n", st.Geo.EffectiveInstalledGeoSource())
+			fmt.Printf("GeoIP URL:   %s\n", st.Geo.GeoIPURL)
+			fmt.Printf("GeoSite URL: %s\n", st.Geo.GeoSiteURL)
+			if st.Geo.LastGeoUpdate != "" {
+				fmt.Printf("Last Update: %s\n", st.Geo.LastGeoUpdate)
+			}
+			return
+		}
+		sourceArg := strings.TrimSpace(os.Args[2])
+		p, ok := lookupGeoPreset(sourceArg)
+		if !ok {
+			fmt.Printf("Unknown geo source %q (expected: chocolate4u, fdeghy, or loyalsoldier)\n", sourceArg)
+			os.Exit(1)
+		}
+		st := loadState()
+		st.Geo.GeoSource = p.ID
+		st.Geo.GeoIPURL = p.GeoIPURL
+		st.Geo.GeoSiteURL = p.GeoSiteURL
+		sanitizePanelState(&st)
+		if err := saveState(st); err != nil {
+			fmt.Printf("Failed saving geo source: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Switched configured geo source to %s (%s). Run '%s update-geo' to download.\n", p.ID, p.Repo, filepath.Base(os.Args[0]))
+		return
+
 	case "update-geo":
-		fmt.Println("Updating GeoIP and GeoSite databases over direct WAN...")
-		if err := updateGeoAssets("", ""); err != nil {
+		sourceArg := ""
+		if len(os.Args) > 2 {
+			sourceArg = strings.TrimSpace(os.Args[2])
+		}
+		if sourceArg != "" {
+			fmt.Printf("Switching to geo source %q and updating GeoIP and GeoSite databases over direct WAN...\n", sourceArg)
+		} else {
+			fmt.Println("Updating GeoIP and GeoSite databases over direct WAN...")
+		}
+		if err := updateGeoAssetsWithSource(sourceArg, "", ""); err != nil {
 			fmt.Printf("Error updating geo assets: %v\n", err)
 			os.Exit(1)
 		}
@@ -5899,7 +6152,7 @@ func main() {
 			return
 		}
 	default:
-		fmt.Printf("Usage: %s [start|stop|status|reset-config|update-geo|backup|restore]\n", filepath.Base(os.Args[0]))
+		fmt.Printf("Usage: %s [start|stop|status|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", filepath.Base(os.Args[0]))
 		os.Exit(1)
 	}
 
@@ -6260,7 +6513,7 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
   <div style="border-top:1px solid #334155;padding-top:12px;margin-top:6px">
     <div class="header">
       <div class="title" style="font-size:13px">Geo Database Files</div>
-      <button id="btnUpdateGeo" class="btn-blue btn-sm" onclick="updateGeoDatabases()">Update Geo Files</button>
+      <span id="geoSourceBadge" class="badge-ver">Installed: --</span>
     </div>
     <div class="meta" id="geoAssetMeta">Checking geo files...</div>
 
@@ -6275,15 +6528,31 @@ input[type=file]{padding:5px 8px;height:auto;line-height:1.3}
       </div>
     </div>
 
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoIP Download URL</div>
-    <input id="geoIpUrlInput" type="text" placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat">
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:10px;margin-bottom:8px">
+      <div style="font-size:12px;font-weight:700;color:#f8fafc;margin-bottom:6px">Geo Ruleset Source (Switch Provider)</div>
+      <select id="geoSourceSel" onchange="onGeoSourceSelect(this.value)">
+        <option value="chocolate4u">Iran Rules — Chocolate4U/Iran-v2ray-rules</option>
+        <option value="fdeghy">Iran Rules — FDeghy/Iran-v2ray-rules</option>
+        <option value="loyalsoldier">Global Rules — Loyalsoldier/v2ray-rules-dat</option>
+        <option value="custom">Custom Download URLs</option>
+      </select>
+      <div class="row" style="margin-bottom:8px">
+        <button id="geoPreset-chocolate4u" class="btn-sm" type="button" onclick="setGeoPreset('chocolate4u')">Chocolate4U (Iran)</button>
+        <button id="geoPreset-fdeghy" class="btn-sm" type="button" onclick="setGeoPreset('fdeghy')">FDeghy (Iran)</button>
+        <button id="geoPreset-loyalsoldier" class="btn-sm" type="button" onclick="setGeoPreset('loyalsoldier')">Loyalsoldier (Global)</button>
+      </div>
+      <div id="geoSourceHint" class="node-sub" style="margin-bottom:8px">Choose a preset or enter custom URLs, then tap Update Geo Files to download and switch.</div>
 
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoSite Download URL</div>
-    <input id="geoSiteUrlInput" type="text" placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoIP Download URL</div>
+      <input id="geoIpUrlInput" type="text" oninput="syncGeoSourceSelection()" placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat">
 
-    <div class="row" style="margin-bottom:8px">
-      <button class="btn-sm" onclick="setGeoPreset('iran')">Iran Rules (Chocolate4U)</button>
-      <button class="btn-sm" onclick="setGeoPreset('v2fly')">Global Rules (Loyalsoldier)</button>
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoSite Download URL</div>
+      <input id="geoSiteUrlInput" type="text" oninput="syncGeoSourceSelection()" placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat">
+
+      <div class="row" style="margin-top:4px">
+        <button id="btnUpdateGeo" class="btn-blue" style="flex:2" type="button" onclick="updateGeoDatabases()">Switch &amp; Update Geo Files</button>
+        <button id="btnSaveGeoSource" style="flex:1" type="button" onclick="saveGeoSource()">Save URLs</button>
+      </div>
     </div>
   </div>
 </div>
@@ -6735,6 +7004,91 @@ function saveDNS() {
   });
 }
 
+var GEO_PRESETS = {
+  chocolate4u: {
+    label: "Chocolate4U/Iran-v2ray-rules",
+    shortLabel: "Chocolate4U",
+    geoip: "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+  },
+  fdeghy: {
+    label: "FDeghy/Iran-v2ray-rules",
+    shortLabel: "FDeghy",
+    geoip: "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+  },
+  loyalsoldier: {
+    label: "Loyalsoldier/v2ray-rules-dat",
+    shortLabel: "Loyalsoldier",
+    geoip: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
+  }
+};
+var installedGeoSource = "";
+
+function normalizeGeoPresetKey(preset) {
+  var k = String(preset || "").toLowerCase().trim();
+  if (k === "iran") return "chocolate4u";
+  if (k === "v2fly") return "loyalsoldier";
+  if (GEO_PRESETS[k]) return k;
+  if (k === "custom") return "custom";
+  return "";
+}
+
+function geoSourceLabel(key) {
+  var norm = normalizeGeoPresetKey(key);
+  if (norm && GEO_PRESETS[norm]) return GEO_PRESETS[norm].label;
+  if (norm === "custom") return "Custom URLs";
+  return "Default";
+}
+
+function detectGeoPresetFromInputs() {
+  var ipEl = document.getElementById("geoIpUrlInput");
+  var siteEl = document.getElementById("geoSiteUrlInput");
+  var ipUrl = ipEl ? ipEl.value.trim() : "";
+  var siteUrl = siteEl ? siteEl.value.trim() : "";
+  var keys = ["chocolate4u", "fdeghy", "loyalsoldier"];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (ipUrl === GEO_PRESETS[k].geoip && siteUrl === GEO_PRESETS[k].geosite) {
+      return k;
+    }
+  }
+  return "custom";
+}
+
+function syncGeoSourceSelection() {
+  var selected = detectGeoPresetFromInputs();
+  var selEl = document.getElementById("geoSourceSel");
+  if (selEl) { selEl.value = selected; }
+
+  var keys = ["chocolate4u", "fdeghy", "loyalsoldier"];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var btn = document.getElementById("geoPreset-" + k);
+    if (btn) {
+      btn.className = (selected === k) ? "btn-sm btn-active" : "btn-sm";
+    }
+  }
+
+  var hintEl = document.getElementById("geoSourceHint");
+  var updBtn = document.getElementById("btnUpdateGeo");
+  var instNorm = normalizeGeoPresetKey(installedGeoSource);
+  var switching = !!(instNorm && selected !== instNorm);
+  if (hintEl) {
+    if (switching && selected !== "custom") {
+      hintEl.innerHTML = "Selected <b>" + esc(geoSourceLabel(selected)) + "</b> (installed: " + esc(geoSourceLabel(instNorm)) + "). Tap <b>Switch &amp; Update Geo Files</b> to download and apply.";
+    } else if (selected !== "custom") {
+      hintEl.innerHTML = "Active preset: <b>" + esc(geoSourceLabel(selected)) + "</b>. Tap <b>Update Geo Files</b> to fetch the latest release.";
+    } else {
+      hintEl.innerHTML = "Using custom GeoIP / GeoSite URLs. Tap <b>Update Geo Files</b> to download.";
+    }
+  }
+  if (updBtn && !updBtn.disabled) {
+    updBtn.innerHTML = switching ? "Switch &amp; Update Geo Files" : "Update Geo Files";
+  }
+}
+
 function loadGeo() {
   req("GET", "/api/geo", null, function(code, text) {
     if (code !== 200) { return; }
@@ -6754,6 +7108,15 @@ function loadGeo() {
 
     document.getElementById("geoIpUrlInput").value = d.geoip_url || "";
     document.getElementById("geoSiteUrlInput").value = d.geosite_url || "";
+
+    installedGeoSource = d.installed_geo_source || d.geo_source || "";
+    var badgeEl = document.getElementById("geoSourceBadge");
+    if (badgeEl) {
+      var instKey = normalizeGeoPresetKey(installedGeoSource);
+      var shortLbl = (instKey && GEO_PRESETS[instKey]) ? GEO_PRESETS[instKey].shortLabel : geoSourceLabel(instKey);
+      badgeEl.innerHTML = "Installed: " + esc(shortLbl);
+    }
+    syncGeoSourceSelection();
 
     var assetDir = (d.assets && d.assets.asset_dir) || "";
     document.getElementById("geoAssetMeta").innerHTML =
@@ -6791,6 +7154,7 @@ function parseLines(id) {
 }
 
 function saveGeo() {
+  var selEl = document.getElementById("geoSourceSel");
   var body = {
     domain_strategy: document.getElementById("geoDomainStrategySel").value,
     domain_matcher: document.getElementById("geoDomainMatcherSel").value,
@@ -6803,6 +7167,7 @@ function saveGeo() {
     proxy_ips: parseLines("geoProxyIPs"),
     block_domains: parseLines("geoBlockDomains"),
     block_ips: parseLines("geoBlockIPs"),
+    geo_source: selEl ? selEl.value : "",
     geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
     geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
   };
@@ -6810,6 +7175,7 @@ function saveGeo() {
   req("POST", "/api/geo", body, function(code, text) {
     if (code === 200) {
       showMsg("Geo rules updated and proxy engine restarted.");
+      loadGeo();
       refreshStatus();
     } else {
       var err = {};
@@ -6819,18 +7185,45 @@ function saveGeo() {
   });
 }
 
+function saveGeoSource() {
+  var selEl = document.getElementById("geoSourceSel");
+  var body = {
+    geo_source: selEl ? selEl.value : "",
+    geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
+  };
+  showMsg("Saving geo ruleset source URLs...");
+  req("POST", "/api/geo", body, function(code, text) {
+    if (code === 200) {
+      showMsg("Geo source URLs saved.");
+      loadGeo();
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch(e){}
+      showMsg("Geo source error: " + (err.error || text));
+    }
+  });
+}
+
 function updateGeoDatabases() {
   var btn = document.getElementById("btnUpdateGeo");
   if (btn) { btn.disabled = true; }
-  showMsg("Downloading GeoIP and GeoSite databases over direct WAN...");
+  var selEl = document.getElementById("geoSourceSel");
+  var srcVal = selEl ? selEl.value : "";
+  showMsg("Downloading GeoIP and GeoSite databases (" + geoSourceLabel(srcVal) + ") over direct WAN...");
   var body = {
+    geo_source: srcVal,
     geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
     geosite_url: document.getElementById("geoSiteUrlInput").value.trim()
   };
   req("POST", "/api/geo/update", body, function(code, text) {
     if (btn) { btn.disabled = false; }
+    syncGeoSourceSelection();
     if (code === 200) {
-      showMsg("Geo databases updated successfully.");
+      var res = {};
+      try { res = JSON.parse(text); } catch(e){}
+      showMsg("Geo databases updated (" + geoSourceLabel(res.installed_geo_source || srcVal) + ").");
       loadGeo();
       refreshStatus();
     } else {
@@ -6841,14 +7234,23 @@ function updateGeoDatabases() {
   });
 }
 
-function setGeoPreset(preset) {
-  if (preset === "iran") {
-    document.getElementById("geoIpUrlInput").value = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat";
-    document.getElementById("geoSiteUrlInput").value = "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat";
-  } else if (preset === "v2fly") {
-    document.getElementById("geoIpUrlInput").value = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat";
-    document.getElementById("geoSiteUrlInput").value = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat";
+function onGeoSourceSelect(val) {
+  if (val === "custom") {
+    syncGeoSourceSelection();
+    var ipEl = document.getElementById("geoIpUrlInput");
+    if (ipEl) { ipEl.focus(); }
+    return;
   }
+  setGeoPreset(val);
+}
+
+function setGeoPreset(preset) {
+  var key = normalizeGeoPresetKey(preset);
+  if (key && GEO_PRESETS[key]) {
+    document.getElementById("geoIpUrlInput").value = GEO_PRESETS[key].geoip;
+    document.getElementById("geoSiteUrlInput").value = GEO_PRESETS[key].geosite;
+  }
+  syncGeoSourceSelection();
 }
 
 function checkConn() {

@@ -2124,11 +2124,22 @@ func TestWebUIGeoTabExists(t *testing.T) {
 		`id="geoBlockDomains"`,
 		`id="geoBlockIPs"`,
 		`id="btnUpdateGeo"`,
+		`id="btnSaveGeoSource"`,
+		`id="geoSourceSel"`,
+		`id="geoSourceBadge"`,
+		`id="geoPreset-chocolate4u"`,
+		`id="geoPreset-fdeghy"`,
+		`id="geoPreset-loyalsoldier"`,
+		`FDeghy/Iran-v2ray-rules`,
+		`Chocolate4U/Iran-v2ray-rules`,
 		`id="geoIpUrlInput"`,
 		`id="geoSiteUrlInput"`,
 		`function loadGeo()`,
 		`function saveGeo()`,
+		`function saveGeoSource()`,
 		`function updateGeoDatabases()`,
+		`function onGeoSourceSelect(`,
+		`function syncGeoSourceSelection()`,
 		`function setGeoPreset(`,
 		`/api/geo`,
 		`/api/geo/update`,
@@ -3835,5 +3846,219 @@ func TestPasswall2APIsBackupAndSockoptDomainStrategy(t *testing.T) {
 	}
 	if _, hasSS := restored.Nodes[0].Outbound["streamSettings"]; hasSS {
 		t.Errorf("expected streamSettings to be cleaned up when clearing sockopt_domain_strategy on plain shadowsocks, got %v", restored.Nodes[0].Outbound["streamSettings"])
+	}
+}
+
+func TestGeoSourcePresetsAndSwitching(t *testing.T) {
+	tmpDir := setupIsolatedTestEnv(t)
+	origAssetDir := AssetDir
+	origDefaultGeoSource := DefaultGeoSource
+	origPresets := append([]GeoPreset(nil), geoPresets...)
+	t.Cleanup(func() {
+		AssetDir = origAssetDir
+		DefaultGeoSource = origDefaultGeoSource
+		geoPresets = origPresets
+	})
+
+	AssetDir = filepath.Join(tmpDir, "mod", "bin")
+	_ = os.MkdirAll(AssetDir, 0755)
+	_ = os.MkdirAll(PersistDir, 0755)
+	_ = os.WriteFile(BaseConfig, []byte(DefaultBaseConfigJSON), 0644)
+
+	// 1. Verify preset normalization and lookup (including legacy aliases)
+	if got := normalizeGeoPresetID("iran"); got != "chocolate4u" {
+		t.Errorf("expected 'iran' alias to normalize to chocolate4u, got %q", got)
+	}
+	if got := normalizeGeoPresetID("FDeghy"); got != "fdeghy" {
+		t.Errorf("expected 'FDeghy' to normalize to fdeghy, got %q", got)
+	}
+	if got := normalizeGeoPresetID("v2fly"); got != "loyalsoldier" {
+		t.Errorf("expected 'v2fly' alias to normalize to loyalsoldier, got %q", got)
+	}
+	if got := normalizeGeoPresetID("unknown"); got != "" {
+		t.Errorf("expected unknown preset to normalize to empty string, got %q", got)
+	}
+
+	pFdeghy, ok := lookupGeoPreset("fdeghy")
+	if !ok || !strings.Contains(pFdeghy.GeoIPURL, "FDeghy/Iran-v2ray-rules") || !strings.Contains(pFdeghy.GeoSiteURL, "FDeghy/Iran-v2ray-rules") {
+		t.Fatalf("unexpected fdeghy preset: %+v (ok=%v)", pFdeghy, ok)
+	}
+	pChoco, ok := lookupGeoPreset("chocolate4u")
+	if !ok || !strings.Contains(pChoco.GeoIPURL, "Chocolate4U/Iran-v2ray-rules") || !strings.Contains(pChoco.GeoSiteURL, "Chocolate4U/Iran-v2ray-rules") {
+		t.Fatalf("unexpected chocolate4u preset: %+v (ok=%v)", pChoco, ok)
+	}
+
+	// 2. Verify build-time DefaultGeoSource affects fresh default state
+	DefaultGeoSource = "fdeghy"
+	invalidateStateCache()
+	stDefaultFdeghy := loadState()
+	if stDefaultFdeghy.Geo.GeoSource != "fdeghy" || stDefaultFdeghy.Geo.GeoIPURL != pFdeghy.GeoIPURL {
+		t.Errorf("expected DefaultGeoSource=fdeghy to initialize FDeghy URLs, got %+v", stDefaultFdeghy.Geo)
+	}
+	if stDefaultFdeghy.Geo.EffectiveInstalledGeoSource() != "fdeghy" {
+		t.Errorf("expected EffectiveInstalledGeoSource fdeghy, got %q", stDefaultFdeghy.Geo.EffectiveInstalledGeoSource())
+	}
+
+	// Reset DefaultGeoSource back to chocolate4u for standard upgrade/switch tests
+	DefaultGeoSource = "chocolate4u"
+	invalidateStateCache()
+
+	mux := buildWebMux()
+
+	// 3. Initial GET /api/geo defaults to chocolate4u
+	rrGet0 := httptest.NewRecorder()
+	mux.ServeHTTP(rrGet0, httptest.NewRequest(http.MethodGet, "/api/geo", nil))
+	if rrGet0.Code != http.StatusOK {
+		t.Fatalf("GET /api/geo failed: %d", rrGet0.Code)
+	}
+	var resp0 map[string]interface{}
+	_ = json.Unmarshal(rrGet0.Body.Bytes(), &resp0)
+	if resp0["geo_source"] != "chocolate4u" || resp0["installed_geo_source"] != "chocolate4u" {
+		t.Fatalf("expected initial chocolate4u geo_source, got geo_source=%v installed=%v", resp0["geo_source"], resp0["installed_geo_source"])
+	}
+
+	// 4. Reject invalid geo_source on POST /api/geo and POST /api/geo/update
+	rrBadSrc := httptest.NewRecorder()
+	mux.ServeHTTP(rrBadSrc, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"geo_source":"nonexistent"}`)))
+	if rrBadSrc.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid geo_source on /api/geo, got %d", rrBadSrc.Code)
+	}
+	rrBadUpd := httptest.NewRecorder()
+	mux.ServeHTTP(rrBadUpd, httptest.NewRequest(http.MethodPost, "/api/geo/update", strings.NewReader(`{"geo_source":"nonexistent"}`)))
+	if rrBadUpd.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid geo_source on /api/geo/update, got %d", rrBadUpd.Code)
+	}
+
+	// 5. Switch configured source via POST /api/geo using only geo_source (no URLs passed)
+	rrPostF := httptest.NewRecorder()
+	mux.ServeHTTP(rrPostF, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"geo_source":"fdeghy"}`)))
+	if rrPostF.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo switch to fdeghy failed: %d %s", rrPostF.Code, rrPostF.Body.String())
+	}
+	stAfterSwitch := loadState()
+	if stAfterSwitch.Geo.GeoSource != "fdeghy" || stAfterSwitch.Geo.GeoIPURL != pFdeghy.GeoIPURL || stAfterSwitch.Geo.GeoSiteURL != pFdeghy.GeoSiteURL {
+		t.Fatalf("expected state switched to fdeghy URLs, got %+v", stAfterSwitch.Geo)
+	}
+
+	// 6. Switch back via POST /api/geo to chocolate4u
+	rrPostC := httptest.NewRecorder()
+	mux.ServeHTTP(rrPostC, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"geo_source":"chocolate4u"}`)))
+	if rrPostC.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo switch to chocolate4u failed: %d %s", rrPostC.Code, rrPostC.Body.String())
+	}
+	if st := loadState(); st.Geo.GeoSource != "chocolate4u" || st.Geo.GeoIPURL != pChoco.GeoIPURL {
+		t.Fatalf("expected state switched back to chocolate4u, got %+v", st.Geo)
+	}
+
+	// 7. End-to-end download & switch between Chocolate4U and FDeghy via /api/geo/update
+	chocoIP := bytes.Repeat([]byte("CHOCO_IP"), 256)
+	chocoSite := bytes.Repeat([]byte("CHOCO_SITE"), 256)
+	fdeghyIP := bytes.Repeat([]byte("FDEGHY_IP"), 256)
+	fdeghySite := bytes.Repeat([]byte("FDEGHY_SITE"), 256)
+
+	mockCDN := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chocolate4u/geoip.dat":
+			_, _ = w.Write(chocoIP)
+		case "/chocolate4u/geosite.dat":
+			_, _ = w.Write(chocoSite)
+		case "/fdeghy/geoip.dat":
+			_, _ = w.Write(fdeghyIP)
+		case "/fdeghy/geosite.dat":
+			_, _ = w.Write(fdeghySite)
+		case "/broken/geoip.dat":
+			_, _ = w.Write(bytes.Repeat([]byte("BROKEN_IP"), 256))
+		case "/broken/geosite.dat":
+			http.Error(w, "upstream failure", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockCDN.Close()
+
+	// Point preset table to local mock endpoints for deterministic download tests
+	geoPresets = []GeoPreset{
+		{
+			ID:         "chocolate4u",
+			Label:      "Iran Rules (Chocolate4U)",
+			Repo:       "Chocolate4U/Iran-v2ray-rules",
+			GeoIPURL:   mockCDN.URL + "/chocolate4u/geoip.dat",
+			GeoSiteURL: mockCDN.URL + "/chocolate4u/geosite.dat",
+		},
+		{
+			ID:         "fdeghy",
+			Label:      "Iran Rules (FDeghy)",
+			Repo:       "FDeghy/Iran-v2ray-rules",
+			GeoIPURL:   mockCDN.URL + "/fdeghy/geoip.dat",
+			GeoSiteURL: mockCDN.URL + "/fdeghy/geosite.dat",
+		},
+		{
+			ID:         "loyalsoldier",
+			Label:      "Global Rules (Loyalsoldier)",
+			Repo:       "Loyalsoldier/v2ray-rules-dat",
+			GeoIPURL:   mockCDN.URL + "/loyalsoldier/geoip.dat",
+			GeoSiteURL: mockCDN.URL + "/loyalsoldier/geosite.dat",
+		},
+	}
+
+	// Switch to FDeghy via POST /api/geo/update
+	rrUpdF := httptest.NewRecorder()
+	mux.ServeHTTP(rrUpdF, httptest.NewRequest(http.MethodPost, "/api/geo/update", strings.NewReader(`{"geo_source":"fdeghy"}`)))
+	if rrUpdF.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo/update fdeghy failed: %d %s", rrUpdF.Code, rrUpdF.Body.String())
+	}
+	var updFResp map[string]interface{}
+	_ = json.Unmarshal(rrUpdF.Body.Bytes(), &updFResp)
+	if updFResp["geo_source"] != "fdeghy" || updFResp["installed_geo_source"] != "fdeghy" {
+		t.Fatalf("expected fdeghy after update, got %v", updFResp)
+	}
+	gotIP, _ := os.ReadFile(filepath.Join(AssetDir, "geoip.dat"))
+	gotSite, _ := os.ReadFile(filepath.Join(AssetDir, "geosite.dat"))
+	if !bytes.Equal(gotIP, fdeghyIP) || !bytes.Equal(gotSite, fdeghySite) {
+		t.Fatalf("expected FDeghy dat files installed on disk")
+	}
+	persistIP, _ := os.ReadFile(filepath.Join(PersistDir, "geoip.dat"))
+	if !bytes.Equal(persistIP, fdeghyIP) {
+		t.Fatalf("expected FDeghy geoip.dat persisted to PersistDir")
+	}
+
+	// Partial download failure must NOT leave half-updated geoip.dat or corrupt installed_geo_source
+	rrFail := httptest.NewRecorder()
+	mux.ServeHTTP(rrFail, httptest.NewRequest(http.MethodPost, "/api/geo/update", strings.NewReader(fmt.Sprintf(`{"geoip_url":%q,"geosite_url":%q}`, mockCDN.URL+"/broken/geoip.dat", mockCDN.URL+"/broken/geosite.dat"))))
+	if rrFail.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on broken geosite download, got %d", rrFail.Code)
+	}
+	gotIPAfterFail, _ := os.ReadFile(filepath.Join(AssetDir, "geoip.dat"))
+	if !bytes.Equal(gotIPAfterFail, fdeghyIP) {
+		t.Fatalf("partial geo update failure overwrote existing geoip.dat")
+	}
+	if stAfterFail := loadState(); stAfterFail.Geo.EffectiveInstalledGeoSource() != "fdeghy" {
+		t.Fatalf("partial geo update failure changed installed source: %+v", stAfterFail.Geo)
+	}
+
+	// Switch back to Chocolate4U via POST /api/geo/update
+	rrUpdC := httptest.NewRecorder()
+	mux.ServeHTTP(rrUpdC, httptest.NewRequest(http.MethodPost, "/api/geo/update", strings.NewReader(`{"geo_source":"chocolate4u"}`)))
+	if rrUpdC.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo/update chocolate4u failed: %d %s", rrUpdC.Code, rrUpdC.Body.String())
+	}
+	gotIP2, _ := os.ReadFile(filepath.Join(AssetDir, "geoip.dat"))
+	gotSite2, _ := os.ReadFile(filepath.Join(AssetDir, "geosite.dat"))
+	if !bytes.Equal(gotIP2, chocoIP) || !bytes.Equal(gotSite2, chocoSite) {
+		t.Fatalf("expected Chocolate4U dat files installed after switch back")
+	}
+	if stAfterC := loadState(); stAfterC.Geo.EffectiveInstalledGeoSource() != "chocolate4u" || stAfterC.Geo.EffectiveGeoSource() != "chocolate4u" {
+		t.Fatalf("expected chocolate4u in state after switch back, got %+v", stAfterC.Geo)
+	}
+
+	// Verify custom URL detection preserves custom URLs without overwriting
+	rrCustom := httptest.NewRecorder()
+	mux.ServeHTTP(rrCustom, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"geoip_url":"https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geoip.dat","geosite_url":"https://cdn.jsdelivr.net/gh/FDeghy/Iran-v2ray-rules@release/geosite.dat"}`)))
+	if rrCustom.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo custom URL failed: %d %s", rrCustom.Code, rrCustom.Body.String())
+	}
+	stCustom := loadState()
+	if stCustom.Geo.EffectiveGeoSource() != "custom" || !strings.Contains(stCustom.Geo.GeoIPURL, "cdn.jsdelivr.net/gh/FDeghy") {
+		t.Fatalf("expected custom jsDelivr URL preserved with source=custom, got %+v", stCustom.Geo)
 	}
 }
