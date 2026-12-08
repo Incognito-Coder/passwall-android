@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+  <title>Passwall Android</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+
+<body>
+
+  <div class="card">
+    <div class="header">
+      <div class="title" style="display:flex;align-items:center;gap:6px">
+        <span>Passwall Android</span>
+        <span id="modVerBadge" class="badge-ver">--</span>
+      </div>
+      <span id="statusBadge" class="badge off">LOADING</span>
+    </div>
+    <div class="meta" id="metaLine">Xray: -- | Netfilter: -- | PID: --</div>
+    <div class="row" style="margin-bottom:8px;gap:6px;font-size:11px">
+      <span id="statBattery" class="conn-pill"
+        style="height:22px;min-height:22px;background:#0f172a;border:1px solid #334155">🔋 Battery: --</span>
+      <span id="statModule" class="conn-pill"
+        style="height:22px;min-height:22px;background:#0f172a;border:1px solid #334155">Module: --</span>
+      <span id="statXray" class="conn-pill"
+        style="height:22px;min-height:22px;background:#0f172a;border:1px solid #334155">Xray: --</span>
+    </div>
+    <div class="conn-bar">
+      <span style="font-size:12px;color:#94a3b8;font-weight:600">Connectivity:</span>
+      <span id="connGoogle" class="conn-pill">Google: --</span>
+      <span id="connGithub" class="conn-pill">GitHub: --</span>
+      <button id="btnCheckConn" class="btn-sm" onclick="checkConn()">Check</button>
+    </div>
+    <div class="row">
+      <button class="btn-green" style="flex:1" onclick="ctrl('start')">Start</button>
+      <button class="btn-blue" style="flex:1" onclick="ctrl('restart')">Restart</button>
+      <button class="btn-red" style="flex:1" onclick="ctrl('stop')">Stop</button>
+    </div>
+    <div class="msg" id="toast"></div>
+  </div>
+
+  <div class="card">
+    <div class="title" style="font-size:13px;margin-bottom:6px">Routing Mode</div>
+    <div class="row" style="margin-bottom:8px">
+      <button id="mode-rule" style="flex:1;padding:0 4px;white-space:nowrap;font-size:11.5px"
+        onclick="setMode('rule')">Rule</button>
+      <button id="mode-global" style="flex:1" onclick="setMode('global')">Global</button>
+      <button id="mode-direct" style="flex:1" onclick="setMode('direct')">Direct</button>
+    </div>
+    <div style="border-top:1px solid #334155;padding-top:8px;margin-top:8px">
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;cursor:pointer">
+        <input id="localhostProxyChk" type="checkbox" style="width:18px;height:18px;margin:2px 0 0 0"
+          onchange="toggleLocalhostProxy(this.checked)">
+        <span><b>Proxy Local Device (Localhost)</b><span class="node-sub" style="display:block">Uncheck to proxy only
+            hotspot/tethered clients while phone apps route direct WAN.</span></span>
+      </label>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" id="t-status" onclick="showTab('status')">Status</div>
+    <div class="tab" id="t-nodes" onclick="showTab('nodes')">Nodes &amp; Sub</div>
+    <div class="tab" id="t-dns" onclick="showTab('dns')">DNS</div>
+    <div class="tab" id="t-geo" onclick="showTab('geo')">Geo Rules</div>
+    <div class="tab" id="t-apps" onclick="showTab('apps')">Apps</div>
+    <div class="tab" id="t-config" onclick="showTab('config')">Config</div>
+    <div class="tab" id="t-logs" onclick="showTab('logs')">Logs</div>
+  </div>
+
+  <div id="p-status" class="card">
+    <div class="title" style="font-size:13px;margin-bottom:8px">System &amp; Resource Status</div>
+    <div class="stat-grid">
+      <div class="stat-box">
+        <div class="stat-lbl">Device Battery</div>
+        <div class="stat-val" id="statCardBattery">--</div>
+        <div class="stat-lbl" id="statCardBatteryStatus">Status: --</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-lbl">Passwall Module</div>
+        <div class="stat-val" id="statCardModuleCPU">CPU: --</div>
+        <div class="stat-lbl" id="statCardModuleRAM">RAM: --</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-lbl">Xray Core</div>
+        <div class="stat-val" id="statCardXrayCPU">CPU: --</div>
+        <div class="stat-lbl" id="statCardXrayRAM">RAM: --</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-lbl">Active Core PIDs</div>
+        <div class="stat-val" id="statCardPIDs">--</div>
+        <div class="stat-lbl" id="statCardNetMode">Mode: --</div>
+      </div>
+    </div>
+
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:8px">
+      <div class="header" style="margin-bottom:6px">
+        <div style="font-size:12px;font-weight:700;color:#f8fafc">Live Network Speed (In / Out)</div>
+        <div class="row">
+          <span id="statCardNetIfs" class="badge-ver">Ifs: --</span>
+          <button id="btnResetTraffic" class="btn-sm" type="button" onclick="resetTrafficCounters()">Reset</button>
+        </div>
+      </div>
+      <div class="stat-grid" style="margin-bottom:0">
+        <div class="stat-box" style="background:#1e293b">
+          <div class="stat-lbl">Download (In)</div>
+          <div class="stat-val" id="statCardNetIn" style="color:#4ade80">0 B/s</div>
+          <div class="stat-lbl" id="statCardNetInTotal">Total: 0 B</div>
+        </div>
+        <div class="stat-box" style="background:#1e293b">
+          <div class="stat-lbl">Upload (Out)</div>
+          <div class="stat-val" id="statCardNetOut" style="color:#38bdf8">0 B/s</div>
+          <div class="stat-lbl" id="statCardNetOutTotal">Total: 0 B</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;margin-bottom:8px">
+      <div style="font-size:12px;font-weight:700;margin-bottom:4px;color:#f8fafc">Active Proxy Node Connection</div>
+      <div id="statCardActiveNode" style="font-size:12px;color:#cbd5e1">No proxy node currently active</div>
+    </div>
+  </div>
+
+  <div id="p-nodes" class="card hidden">
+    <div class="header" style="margin-bottom:6px">
+      <div class="title" style="font-size:13px">Subscriptions (Direct WAN Fetch)</div>
+      <button id="btnUpdateAllSubs" class="btn-blue btn-sm" type="button" onclick="updateAllSubs()">Update All</button>
+    </div>
+    <div class="section-box" style="margin-bottom:8px">
+      <input type="hidden" id="subEditId" value="">
+      <div id="subFormTitle" style="font-size:12px;font-weight:700;color:#cbd5e1;margin-bottom:6px">Add Subscription
+      </div>
+      <div class="field-grid">
+        <div>
+          <input id="subNameInput" type="text" placeholder="Name (optional, e.g. Primary)">
+        </div>
+        <div>
+          <select id="subAutoSel" style="margin-bottom:8px">
+            <option value="0">Auto-Update: Off</option>
+            <option value="6">Every 6 Hours</option>
+            <option value="12">Every 12 Hours</option>
+            <option value="24">Every 24 Hours</option>
+          </select>
+        </div>
+      </div>
+      <input id="subUrlInput" type="text" placeholder="https://example.com/sub/...">
+      <div class="row" style="margin-bottom:8px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+          <input id="subInsecureChk" type="checkbox" style="width:auto;margin:0"> Ignore SSL / TLS certificate errors
+        </label>
+      </div>
+      <div class="row">
+        <button id="btnSaveSubFetch" class="btn-blue" style="flex:2" type="button" onclick="saveSub(true)">Add &amp;
+          Fetch</button>
+        <button id="btnSaveSubOnly" style="flex:1" type="button" onclick="saveSub(false)">Save</button>
+        <button id="btnCancelSubEdit" class="btn-sm hidden" type="button" onclick="resetSubForm()">Cancel</button>
+      </div>
+    </div>
+    <div id="subList" style="margin-bottom:8px"></div>
+    <div class="meta" id="subMeta">No subscriptions configured</div>
+
+    <div class="title" style="font-size:13px;margin:10px 0 6px">Manual Import (URI / WireGuard .conf / Xray JSON)</div>
+    <textarea id="uriInput" style="min-height:48px;height:48px"
+      placeholder="vless:// | trojan:// | vmess:// | ss:// | hy2:// | wireguard:// | [Interface] ... | {&quot;protocol&quot;:&quot;wireguard&quot;,...}"></textarea>
+    <button class="btn-green" style="width:100%;margin-bottom:12px" onclick="importURI()">Import &amp; Connect</button>
+
+    <div id="vlessInsecureAlert" class="alert-warn hidden">
+      <b>VLESS TLS/Encryption Warning:</b> Your active VLESS node has no TLS, Reality, or VLESS encryption on a public
+      address. Xray rejects this with <i>&quot;vless without TLS or other encryption is prohibited unless the server
+        address is a private IP or domain&quot;</i> unless the switcher below is enabled.
+      <div style="margin-top:6px"><button class="btn-amber btn-sm" type="button"
+          onclick="setAllowInsecureVless(true)">Enable Switcher &amp; Connect</button></div>
+    </div>
+
+    <div class="section-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:12px;font-weight:700;color:#f8fafc">Ignore VLESS Without TLS / Encryption Error</div>
+        <div class="node-sub">Bypass Xray&#39;s public unencrypted VLESS restriction via local bridge so plain VLESS
+          nodes work.</div>
+      </div>
+      <label class="switch">
+        <input id="allowInsecureVlessChk" type="checkbox" onchange="toggleAllowInsecureVless(this.checked)">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="header">
+      <div class="title" style="font-size:13px">Saved Nodes</div>
+      <div class="row">
+        <button id="btnNewNode" class="btn-blue btn-sm" onclick="openCreateNode()">+ New Node</button>
+        <button class="btn-amber btn-sm" onclick="pingAll(false)">Ping All</button>
+        <button class="btn-green btn-sm" onclick="pingAll(true)">Fastest</button>
+      </div>
+    </div>
+    <div id="nodeList"></div>
+  </div>
+
+  <div id="p-dns" class="card hidden">
+    <div class="title" style="font-size:13px;margin-bottom:6px">DNS Configuration</div>
+    <div class="meta" style="margin-bottom:10px">Internal Xray DNS resolver for phone &amp; tethered devices. Direct DNS
+      resolves proxy node domains and domestic traffic; Remote DNS handles proxied/blocked sites.</div>
+
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:10px;margin-bottom:12px">
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;cursor:pointer">
+        <input id="dnsRedirectChk" type="checkbox" style="width:18px;height:18px;margin:2px 0 0 0" checked>
+        <span><b>DNS Redirect</b><span class="node-sub" style="display:block">Hijack port 53 DNS requests from phone
+            &amp; tethered devices to Xray internal DNS (and block DoT port 853). Disable to let system/client DNS
+            bypass interception.</span></span>
+      </label>
+    </div>
+
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">Remote DNS (Proxied / Foreign)</div>
+    <input id="dnsRemoteInput" type="text" placeholder="tcp://1.1.1.1">
+    <div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:4px">
+      <button class="btn-sm" onclick="setDNSField('dnsRemoteInput','tcp://1.1.1.1')">1.1.1.1 (TCP)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsRemoteInput','1.1.1.1')">1.1.1.1 (UDP)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsRemoteInput','tcp://8.8.8.8')">8.8.8.8 (TCP)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsRemoteInput','https://1.1.1.1/dns-query')">Cloudflare DoH</button>
+      <button class="btn-sm" onclick="setDNSField('dnsRemoteInput','https://dns.google/dns-query')">Google DoH</button>
+    </div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">Remote Query Strategy</div>
+    <select id="dnsRemoteStrategySel" style="margin-bottom:12px">
+      <option value="UseIPv4">UseIPv4 (Recommended - IPv4 A records only)</option>
+      <option value="UseIP">UseIP (Both IPv4 and IPv6)</option>
+      <option value="UseIPv6">UseIPv6 (IPv6 AAAA records only)</option>
+    </select>
+
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">Direct DNS (Domestic / Node Resolution)
+    </div>
+    <input id="dnsDirectInput" type="text" placeholder="1.1.1.1">
+    <div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:4px">
+      <button class="btn-sm" onclick="setDNSField('dnsDirectInput','1.1.1.1')">1.1.1.1 (Cloudflare UDP)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsDirectInput','localhost')">localhost (System DNS)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsDirectInput','10.202.10.202')">Shecan (10.202.10.202)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsDirectInput','77.88.8.8')">Yandex (77.88.8.8)</button>
+      <button class="btn-sm" onclick="setDNSField('dnsDirectInput','223.5.5.5')">AliDNS (223.5.5.5)</button>
+    </div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">Direct Query Strategy</div>
+    <select id="dnsDirectStrategySel" style="margin-bottom:12px">
+      <option value="UseIPv4">UseIPv4 (Recommended - Prevents IPv6 timeouts)</option>
+      <option value="UseIP">UseIP (Both IPv4 and IPv6)</option>
+      <option value="UseIPv6">UseIPv6 (IPv6 AAAA records only)</option>
+    </select>
+
+    <button class="btn-green" style="width:100%" onclick="saveDNS()">Save &amp; Apply DNS</button>
+  </div>
+
+  <div id="p-geo" class="card hidden">
+    <div class="title" style="font-size:13px;margin-bottom:6px">Geo Routing &amp; Rules Settings</div>
+    <div class="meta" style="margin-bottom:10px">Configure Xray Domain Strategy &amp; Matcher, Geosite/GeoIP rule
+      policies for Rule Mode, custom routing lists, and Geo database updates.</div>
+
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:10px;margin-bottom:12px">
+      <div style="font-size:12px;font-weight:700;color:#f8fafc;margin-bottom:8px">Routing Strategy &amp; Matcher</div>
+      <div class="field-grid">
+        <div>
+          <div class="field-lbl">Domain Strategy</div>
+          <select id="geoDomainStrategySel">
+            <option value="AsIs">AsIs (Route by domain/sniffing only)</option>
+            <option value="IPIfNonMatch">IPIfNonMatch (Resolve IP if no domain rule matches)</option>
+            <option value="IPOnDemand">IPOnDemand (Resolve IP before matching IP rules)</option>
+          </select>
+        </div>
+        <div>
+          <div class="field-lbl">Domain matcher</div>
+          <select id="geoDomainMatcherSel">
+            <option value="hybrid">hybrid (Balanced MPH + Trie)</option>
+            <option value="linear">linear (Lower RAM linear scan)</option>
+          </select>
+        </div>
+      </div>
+      <div class="node-sub" style="margin-top:2px">Matches OpenWrt Passwall 2 Xray routing options: controls
+        <code>routing.domainStrategy</code> and <code>routing.domainMatcher</code>.</div>
+    </div>
+
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:10px;margin-bottom:12px">
+      <div style="font-size:12px;font-weight:700;color:#f8fafc;margin-bottom:8px">Built-in Rule Policies (Rule Mode)
+      </div>
+
+      <label
+        style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;cursor:pointer;margin-bottom:8px">
+        <input id="geoBypassIranChk" type="checkbox" style="width:18px;height:18px;margin:2px 0 0 0">
+        <span><b>Bypass Iran Domestic Traffic (domain:ir, geosite:ir, geosite:category-ir, geoip:ir)</b><span
+            class="node-sub" style="display:block">Directly routes Iranian national websites, payment gateways, and
+            banking services without proxy.</span></span>
+      </label>
+
+      <label
+        style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;cursor:pointer;margin-bottom:8px">
+        <input id="geoBypassCNChk" type="checkbox" style="width:18px;height:18px;margin:2px 0 0 0">
+        <span><b>Bypass China Traffic (geosite:cn, geoip:cn)</b><span class="node-sub" style="display:block">Directly
+            routes Chinese mainland domains and IP ranges.</span></span>
+      </label>
+
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:#cbd5e1;cursor:pointer">
+        <input id="geoBlockAdsChk" type="checkbox" style="width:18px;height:18px;margin:2px 0 0 0">
+        <span><b>Block Advertisements &amp; Tracking (geosite:category-ads-all)</b><span class="node-sub"
+            style="display:block">Drop DNS queries and connections to known ad-servers, telemetry, and malicious
+            domains.</span></span>
+      </label>
+    </div>
+
+    <div class="title" style="font-size:13px;margin:12px 0 6px">Custom Routing Lists</div>
+    <div class="meta" style="margin-bottom:8px">One entry per line. Supports domains (<code>example.com</code>,
+      <code>domain:ir</code>), geosite tags (<code>geosite:google</code>), IP addresses (<code>1.2.3.4</code>), CIDRs
+      (<code>10.0.0.0/8</code>), or geoip tags (<code>geoip:telegram</code>).</div>
+
+    <div style="margin-bottom:10px">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#34d399">Direct / Bypass Domains (Direct WAN)
+      </div>
+      <textarea id="geoDirectDomains" style="min-height:75px;margin-bottom:6px"
+        placeholder="domain:ir&#10;geosite:category-media-ir&#10;mybank.com"></textarea>
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#34d399">Direct / Bypass IPs &amp; CIDRs
+        (Direct WAN)</div>
+      <textarea id="geoDirectIPs" style="min-height:75px;margin-bottom:8px"
+        placeholder="geoip:ir&#10;192.168.0.0/16&#10;10.0.0.0/8"></textarea>
+    </div>
+
+    <div style="margin-bottom:10px">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#38bdf8">Force Proxy Domains (Route through
+        Node)</div>
+      <textarea id="geoProxyDomains" style="min-height:75px;margin-bottom:6px"
+        placeholder="geosite:google&#10;geosite:telegram&#10;domain:youtube.com"></textarea>
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#38bdf8">Force Proxy IPs &amp; CIDRs (Route
+        through Node)</div>
+      <textarea id="geoProxyIPs" style="min-height:75px;margin-bottom:8px"
+        placeholder="geoip:telegram&#10;91.108.4.0/22"></textarea>
+    </div>
+
+    <div style="margin-bottom:10px">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#f87171">Block Domains (Blackhole)</div>
+      <textarea id="geoBlockDomains" style="min-height:75px;margin-bottom:6px"
+        placeholder="geosite:category-ads&#10;domain:adservice.google.com"></textarea>
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#f87171">Block IPs &amp; CIDRs (Blackhole)
+      </div>
+      <textarea id="geoBlockIPs" style="min-height:75px;margin-bottom:8px"
+        placeholder="198.51.100.99&#10;geoip:phishing"></textarea>
+    </div>
+
+    <button class="btn-green" style="width:100%;margin-bottom:14px" onclick="saveGeo()">Save &amp; Apply Geo
+      Rules</button>
+
+    <div style="border-top:1px solid #334155;padding-top:12px;margin-top:6px">
+      <div class="header">
+        <div class="title" style="font-size:13px">Geo Database Files</div>
+        <span id="geoSourceBadge" class="badge-ver">Installed: --</span>
+      </div>
+      <div class="meta" id="geoAssetMeta">Checking geo files...</div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px">
+          <div style="font-size:12px;font-weight:700;color:#f8fafc">geoip.dat</div>
+          <div id="geoipStatus" class="meta" style="margin-top:4px">Status: Loading...</div>
+        </div>
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:8px">
+          <div style="font-size:12px;font-weight:700;color:#f8fafc">geosite.dat</div>
+          <div id="geositeStatus" class="meta" style="margin-top:4px">Status: Loading...</div>
+        </div>
+      </div>
+
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:7px;padding:10px;margin-bottom:8px">
+        <div style="font-size:12px;font-weight:700;color:#f8fafc;margin-bottom:6px">Geo Ruleset Source (Switch Provider)
+        </div>
+        <select id="geoSourceSel" onchange="onGeoSourceSelect(this.value)">
+          <option value="chocolate4u">Iran Rules — Chocolate4U/Iran-v2ray-rules</option>
+          <option value="fdeghy">Iran Rules — FDeghy/Iran-v2ray-rules</option>
+          <option value="loyalsoldier">Global Rules — Loyalsoldier/v2ray-rules-dat</option>
+          <option value="custom">Custom Download URLs</option>
+        </select>
+        <div class="row" style="margin-bottom:8px">
+          <button id="geoPreset-chocolate4u" class="btn-sm" type="button"
+            onclick="setGeoPreset('chocolate4u')">Chocolate4U (Iran)</button>
+          <button id="geoPreset-fdeghy" class="btn-sm" type="button" onclick="setGeoPreset('fdeghy')">FDeghy
+            (Iran)</button>
+          <button id="geoPreset-loyalsoldier" class="btn-sm" type="button"
+            onclick="setGeoPreset('loyalsoldier')">Loyalsoldier (Global)</button>
+        </div>
+        <div id="geoSourceHint" class="node-sub" style="margin-bottom:8px">Choose a preset or enter custom URLs, then
+          tap Update Geo Files to download and switch.</div>
+
+        <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoIP Download URL</div>
+        <input id="geoIpUrlInput" type="text" oninput="syncGeoSourceSelection()"
+          placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat">
+
+        <div style="font-size:12px;font-weight:600;margin-bottom:4px;color:#cbd5e1">GeoSite Download URL</div>
+        <input id="geoSiteUrlInput" type="text" oninput="syncGeoSourceSelection()"
+          placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat">
+
+        <div class="row" style="margin-bottom:8px">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;cursor:pointer">
+            <input id="geoInsecureChk" type="checkbox" style="width:auto;margin:0"> Ignore SSL / TLS certificate errors
+          </label>
+        </div>
+
+        <div class="row" style="margin-top:4px">
+          <button id="btnUpdateGeo" class="btn-blue" style="flex:2" type="button" onclick="updateGeoDatabases()">Switch
+            &amp; Update Geo Files</button>
+          <button id="btnSaveGeoSource" style="flex:1" type="button" onclick="saveGeoSource()">Save URLs</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="p-apps" class="card hidden">
+    <div class="title" style="font-size:13px;margin-bottom:6px">Per-App Split Tunneling (Hotspot always proxied)</div>
+    <select id="appModeSel">
+      <option value="bypass">Bypass Selected Apps (Proxy all others)</option>
+      <option value="proxy">Proxy Only Selected Apps (Bypass all others)</option>
+    </select>
+    <input id="appSearch" type="text" placeholder="Filter package name (e.g. ir.bank, telegram)..."
+      onkeyup="renderApps()">
+    <div class="app-list" id="appList">Loading installed apps...</div>
+    <button class="btn-green" style="width:100%" onclick="saveApps()">Save &amp; Apply App Rules</button>
+  </div>
+
+  <div id="p-config" class="card hidden">
+    <div class="section-box">
+      <div class="title" style="font-size:13px;margin-bottom:4px">Backup &amp; Restore</div>
+      <div class="meta" style="margin-bottom:8px">Export or restore all Passwall settings (nodes, subscriptions, DNS,
+        geo rules, split tunneling, VLESS switcher, and base config.json).</div>
+      <div class="row" style="margin-bottom:8px">
+        <button id="btnDownloadBackup" class="btn-blue" onclick="downloadBackup()">Download Backup (.json)</button>
+        <button id="btnViewBackup" onclick="viewBackupJSON()">View / Copy JSON</button>
+      </div>
+      <div class="field-lbl">Restore from Backup File (.json)</div>
+      <input id="restoreFileInput" type="file" accept=".json,application/json">
+      <div class="row" style="margin-bottom:8px">
+        <button id="btnRestoreBackup" class="btn-amber" onclick="restoreBackup()">Restore Backup</button>
+        <button class="btn-sm" onclick="toggleBackupPaste()">Paste / Edit Backup JSON</button>
+      </div>
+      <div id="backupJsonWrap" class="hidden">
+        <textarea id="backupJsonBox" style="min-height:140px"
+          placeholder="Backup JSON content will appear here when viewing, or paste backup JSON here to restore..."></textarea>
+      </div>
+    </div>
+
+    <div class="title" style="font-size:13px;margin-bottom:6px">Base Xray Config (config.json)</div>
+    <textarea id="cfgEditor"></textarea>
+    <div class="row">
+      <button class="btn-green" onclick="saveConfig()">Save &amp; Apply</button>
+      <button onclick="loadConfig()">Reload</button>
+      <button class="btn-red" onclick="resetConfig()">Reset to Default</button>
+    </div>
+  </div>
+
+  <div id="p-logs" class="card hidden">
+    <div class="header">
+      <div class="title" style="font-size:13px">Runtime Logs</div>
+      <div class="row">
+        <button class="btn-blue btn-sm" onclick="downloadLogs()">Download</button>
+        <button class="btn-red btn-sm" onclick="clearLogs()">Clear</button>
+      </div>
+    </div>
+    <pre id="logBox">Loading logs...</pre>
+  </div>
+
+  <div id="nodeEditModal" class="modal-bg hidden" style="display:none" onclick="if(event.target===this)closeEditNode()">
+    <div class="modal-card">
+      <div class="header" style="margin-bottom:10px">
+        <div id="editModalTitle" class="title" style="font-size:14px">Edit Proxy Node</div>
+        <button class="btn-sm" type="button" onclick="closeEditNode()">✕</button>
+      </div>
+      <input type="hidden" id="editNodeId">
+      <input type="hidden" id="editNodeIsNew" value="0">
+
+      <div class="sub-tabs">
+        <div id="editTab-visual" class="sub-tab active" onclick="setEditTab('visual')">Visual Editor</div>
+        <div id="editTab-json" class="sub-tab" onclick="setEditTab('json')">Raw Outbound JSON</div>
+        <div id="editTab-uri" class="sub-tab" onclick="setEditTab('uri')">Share URI</div>
+      </div>
+
+      <div id="editModalErr" class="alert-warn hidden" style="margin-bottom:8px"></div>
+
+      <div id="editPaneVisual">
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">Node Name</div>
+            <input id="editNodeName" type="text" placeholder="Node Alias">
+          </div>
+          <div>
+            <div class="field-lbl">Protocol</div>
+            <select id="editNodeProtocol" onchange="onEditProtocolChange()">
+              <option value="vless">VLESS</option>
+              <option value="vmess">VMess</option>
+              <option value="trojan">Trojan</option>
+              <option value="shadowsocks">Shadowsocks</option>
+              <option value="hysteria2">Hysteria2</option>
+              <option value="wireguard">WireGuard</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">Server Address</div>
+            <input id="editNodeAddress" type="text" placeholder="example.com or 1.2.3.4">
+          </div>
+          <div>
+            <div class="field-lbl">Port</div>
+            <input id="editNodePort" type="number" min="1" max="65535" placeholder="443">
+          </div>
+        </div>
+
+        <div id="editSecAuth" class="section-box" style="margin-bottom:8px">
+          <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:6px">Authentication</div>
+          <div id="editAuthUUIDRow">
+            <div class="field-lbl">UUID / User ID</div>
+            <input id="editNodeUUID" type="text" placeholder="00000000-0000-0000-0000-000000000000">
+          </div>
+          <div id="editAuthVlessRow" class="field-grid">
+            <div>
+              <div class="field-lbl">Flow (XTLS)</div>
+              <select id="editNodeFlow">
+                <option value="">None</option>
+                <option value="xtls-rprx-vision">xtls-rprx-vision</option>
+                <option value="xtls-rprx-vision-udp443">xtls-rprx-vision-udp443</option>
+              </select>
+            </div>
+            <div>
+              <div class="field-lbl">VLESS Encryption</div>
+              <input id="editNodeVlessEncryption" type="text" placeholder="none">
+            </div>
+          </div>
+          <div id="editAuthVmessRow" class="field-grid hidden">
+            <div>
+              <div class="field-lbl">Alter ID</div>
+              <input id="editNodeAlterId" type="number" min="0" value="0">
+            </div>
+            <div>
+              <div class="field-lbl">VMess Security</div>
+              <select id="editNodeVmessSecurity">
+                <option value="auto">auto</option>
+                <option value="aes-128-gcm">aes-128-gcm</option>
+                <option value="chacha20-poly1305">chacha20-poly1305</option>
+                <option value="none">none</option>
+                <option value="zero">zero</option>
+              </select>
+            </div>
+          </div>
+          <div id="editAuthSSMethodRow" class="hidden">
+            <div class="field-lbl">Encryption Method</div>
+            <select id="editNodeSSMethod">
+              <option value="aes-256-gcm">aes-256-gcm</option>
+              <option value="aes-128-gcm">aes-128-gcm</option>
+              <option value="chacha20-ietf-poly1305">chacha20-ietf-poly1305</option>
+              <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option>
+              <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
+              <option value="2022-blake3-chacha20-poly1305">2022-blake3-chacha20-poly1305</option>
+              <option value="none">none</option>
+            </select>
+          </div>
+          <div id="editAuthPasswordRow" class="hidden">
+            <div class="field-lbl" id="editPasswordLbl">Password</div>
+            <input id="editNodePassword" type="text" placeholder="Password / Auth secret">
+          </div>
+          <div id="editAuthHyRow" class="hidden">
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">Up Bandwidth</div>
+                <input id="editNodeHyUp" type="text" placeholder="e.g. 50 mbps">
+              </div>
+              <div>
+                <div class="field-lbl">Down Bandwidth</div>
+                <input id="editNodeHyDown" type="text" placeholder="e.g. 100 mbps">
+              </div>
+            </div>
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">Obfs Type</div>
+                <select id="editNodeHyObfsType">
+                  <option value="">None</option>
+                  <option value="salamander">salamander</option>
+                </select>
+              </div>
+              <div>
+                <div class="field-lbl">Obfs Password</div>
+                <input id="editNodeHyObfsPass" type="text" placeholder="Optional obfs password">
+              </div>
+            </div>
+          </div>
+          <div id="editAuthWgRow" class="hidden">
+            <div class="field-lbl">Client Private Key (secretKey)</div>
+            <input id="editNodeWgSecretKey" type="text" placeholder="Base64 or hex private key">
+            <div class="field-lbl">Peer Public Key (publicKey)</div>
+            <input id="editNodeWgPublicKey" type="text" placeholder="Base64 or hex peer public key">
+            <div class="field-lbl">Local Interface Addresses (comma-separated CIDRs)</div>
+            <input id="editNodeWgAddress" type="text" placeholder="172.16.0.2/32, 2606:4700:110::2/128">
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">Pre-Shared Key (optional)</div>
+                <input id="editNodeWgPSK" type="text" placeholder="Optional PSK">
+              </div>
+              <div>
+                <div class="field-lbl">Reserved Bytes (optional)</div>
+                <input id="editNodeWgReserved" type="text" placeholder="e.g. 0,0,0 or 12,34,56">
+              </div>
+            </div>
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">MTU</div>
+                <input id="editNodeWgMTU" type="number" min="576" max="9000" placeholder="1280 or 1420">
+              </div>
+              <div>
+                <div class="field-lbl">KeepAlive (sec, optional)</div>
+                <input id="editNodeWgKeepAlive" type="number" min="0" max="3600" placeholder="25">
+              </div>
+            </div>
+            <div class="field-lbl">Allowed IPs (comma-separated, optional)</div>
+            <input id="editNodeWgAllowedIPs" type="text" placeholder="0.0.0.0/0, ::/0">
+            <label class="chk-inline"><input id="editNodeWgNoKernelTun" type="checkbox" checked> <span>Use Userspace
+                Netstack (noKernelTun - recommended on Android)</span></label>
+          </div>
+        </div>
+
+        <div id="editSecTransport" class="section-box" style="margin-bottom:8px">
+          <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:6px">Transport</div>
+          <div class="field-lbl">Network</div>
+          <select id="editNodeNetwork" onchange="onEditNetworkChange()">
+            <option value="tcp">TCP / RAW</option>
+            <option value="ws">WebSocket (ws)</option>
+            <option value="xhttp">XHTTP / SplitHTTP</option>
+            <option value="httpupgrade">HTTPUpgrade</option>
+            <option value="grpc">gRPC</option>
+            <option value="kcp">mKCP</option>
+          </select>
+
+          <div id="editTransTcp" class="hidden">
+            <div class="field-lbl">TCP Header Type</div>
+            <select id="editNodeTcpHeaderType" onchange="onEditNetworkChange()">
+              <option value="none">None</option>
+              <option value="http">HTTP</option>
+            </select>
+          </div>
+          <div id="editTransHostPath" class="field-grid hidden">
+            <div>
+              <div class="field-lbl">Host Header</div>
+              <input id="editNodeHost" type="text" placeholder="example.com">
+            </div>
+            <div>
+              <div class="field-lbl">Path</div>
+              <input id="editNodePath" type="text" placeholder="/">
+            </div>
+          </div>
+          <div id="editTransXhttp" class="hidden">
+            <div class="field-lbl">XHTTP Mode</div>
+            <select id="editNodeXhttpMode">
+              <option value="">auto (default)</option>
+              <option value="auto">auto</option>
+              <option value="packet-up">packet-up</option>
+              <option value="stream-up">stream-up</option>
+              <option value="stream-one">stream-one</option>
+            </select>
+          </div>
+          <div id="editTransGrpc" class="hidden">
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">Service Name</div>
+                <input id="editNodeGrpcService" type="text" placeholder="grpcService">
+              </div>
+              <div>
+                <div class="field-lbl">Authority</div>
+                <input id="editNodeGrpcAuthority" type="text" placeholder="Optional authority">
+              </div>
+            </div>
+            <label class="chk-inline"><input id="editNodeGrpcMulti" type="checkbox"> <span>gRPC Multi
+                Mode</span></label>
+          </div>
+          <div id="editTransKcp" class="field-grid hidden">
+            <div>
+              <div class="field-lbl">KCP Header Type</div>
+              <select id="editNodeKcpHeader">
+                <option value="none">none</option>
+                <option value="srtp">srtp</option>
+                <option value="utp">utp</option>
+                <option value="wechat-video">wechat-video</option>
+                <option value="dtls">dtls</option>
+                <option value="wireguard">wireguard</option>
+                <option value="dns">dns</option>
+              </select>
+            </div>
+            <div>
+              <div class="field-lbl">KCP Seed</div>
+              <input id="editNodeKcpSeed" type="text" placeholder="Optional seed">
+            </div>
+          </div>
+        </div>
+
+        <div class="section-box" style="margin-bottom:8px">
+          <div class="field-lbl">Outbound Domain Strategy (sockopt)</div>
+          <select id="editNodeDomainStrategy" style="margin-bottom:0">
+            <option value="">Auto (Default)</option>
+            <option value="AsIs">AsIs</option>
+            <option value="UseIP">UseIP (IPv4 &amp; IPv6)</option>
+            <option value="UseIPv4">UseIPv4</option>
+            <option value="UseIPv6">UseIPv6</option>
+          </select>
+        </div>
+
+        <div id="editSecSecurity" class="section-box" style="margin-bottom:8px">
+          <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:6px">Stream Security</div>
+          <div id="editSecTypeRow">
+            <div class="field-lbl">Security Layer</div>
+            <select id="editNodeSecurity" onchange="onEditSecurityChange()">
+              <option value="none">None (Plain)</option>
+              <option value="tls">TLS</option>
+              <option value="reality">REALITY</option>
+            </select>
+          </div>
+
+          <div id="editSecFields" class="hidden">
+            <div class="field-grid">
+              <div>
+                <div class="field-lbl">SNI / Server Name</div>
+                <input id="editNodeSNI" type="text" placeholder="serverName / SNI">
+              </div>
+              <div>
+                <div class="field-lbl">uTLS Fingerprint</div>
+                <select id="editNodeFP">
+                  <option value="">Default</option>
+                  <option value="chrome">chrome</option>
+                  <option value="firefox">firefox</option>
+                  <option value="safari">safari</option>
+                  <option value="ios">ios</option>
+                  <option value="android">android</option>
+                  <option value="edge">edge</option>
+                  <option value="360">360</option>
+                  <option value="qq">qq</option>
+                  <option value="random">random</option>
+                  <option value="randomized">randomized</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="editSecTlsOnly" class="hidden">
+              <div class="field-grid">
+                <div>
+                  <div class="field-lbl">ALPN (comma-separated)</div>
+                  <input id="editNodeALPN" type="text" placeholder="h2,http/1.1 or h3">
+                </div>
+                <div>
+                  <div class="field-lbl">Pinned Cert SHA256</div>
+                  <input id="editNodePinnedSha256" type="text" placeholder="Optional SHA256">
+                </div>
+              </div>
+              <label class="chk-inline"><input id="editNodeAllowInsecure" type="checkbox"> <span>Allow Insecure TLS
+                  (skip certificate verification)</span></label>
+            </div>
+
+            <div id="editSecRealityOnly" class="hidden">
+              <div class="field-lbl">Reality Public Key (pbk)</div>
+              <input id="editNodeRealityPBK" type="text" placeholder="Public Key">
+              <div class="field-grid">
+                <div>
+                  <div class="field-lbl">Short ID (sid)</div>
+                  <input id="editNodeRealitySID" type="text" placeholder="Optional shortId">
+                </div>
+                <div>
+                  <div class="field-lbl">SpiderX (spx)</div>
+                  <input id="editNodeRealitySPX" type="text" placeholder="/">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="editPaneJson" class="hidden">
+        <div class="field-lbl">Raw Xray Outbound JSON</div>
+        <textarea id="editNodeRawJSON" style="min-height:260px"></textarea>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm" type="button" onclick="formatEditRawJSON()">Format JSON</button>
+        </div>
+      </div>
+
+      <div id="editPaneUri" class="hidden">
+        <div class="field-lbl">Import / Replace from Share URI, WireGuard .conf, or JSON</div>
+        <textarea id="editNodeURI" style="min-height:90px"
+          placeholder="vless://... | trojan://... | vmess://... | ss://... | hy2://... | wireguard://... | [Interface] ..."></textarea>
+        <div class="row" style="margin-bottom:12px">
+          <button class="btn-blue btn-sm" type="button" onclick="loadEditURIIntoForm()">Parse URI into Editor</button>
+        </div>
+        <div class="field-lbl">Export Share URI</div>
+        <input id="editNodeExportURI" type="text" readonly placeholder="Click Generate URI below">
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm" type="button" onclick="generateExportURI()">Generate URI</button>
+          <button class="btn-blue btn-sm" type="button" onclick="copyExportURI()">Copy URI</button>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:10px">
+        <button id="btnSaveEditNode" class="btn-green" style="flex:2" type="button" onclick="saveEditNode()">Save
+          Changes</button>
+        <button id="btnDuplicateNode" class="btn-blue" style="flex:1" type="button"
+          onclick="duplicateEditNode()">Duplicate</button>
+        <button style="flex:1" type="button" onclick="closeEditNode()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+
+</html>

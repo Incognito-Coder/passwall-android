@@ -1,0 +1,625 @@
+package app
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"passwall-droid/internal/domain"
+	"passwall-droid/internal/sys"
+	"passwall-droid/internal/xray"
+)
+
+// PrepareRuntimeConfig builds the merged Xray runtime config from BaseConfig and PanelState and writes RuntimeConfig.
+func PrepareRuntimeConfig(tproxySupported bool) error {
+	raw, err := os.ReadFile(BaseConfig)
+	if err != nil {
+		raw, err = os.ReadFile(PersistBaseConfig)
+	}
+	if err != nil {
+		return fmt.Errorf("read base config: %v", err)
+	}
+	finalBytes, err := xray.BuildRuntimeConfig(raw, LoadState(), tproxySupported)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(RuntimeConfig, finalBytes, 0644)
+}
+
+// DetectTproxy probes whether the Linux kernel and iptables support TPROXY mangle targets.
+func DetectTproxy() bool {
+	if data, err := os.ReadFile("/proc/net/ip_tables_targets"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "TPROXY" {
+				return true
+			}
+		}
+	}
+	if err := sys.RunCmd("iptables", "-t", "mangle", "-N", "PW_PROBE"); err != nil {
+		return false
+	}
+	defer func() {
+		sys.RunCmdIgnoreErr("iptables", "-t", "mangle", "-F", "PW_PROBE")
+		sys.RunCmdIgnoreErr("iptables", "-t", "mangle", "-X", "PW_PROBE")
+	}()
+	return sys.RunCmd("iptables", "-t", "mangle", "-A", "PW_PROBE",
+		"-p", "tcp", "-j", "TPROXY", "--on-port", strconv.Itoa(domain.TproxyPort), "--on-ip", "127.0.0.1") == nil
+}
+
+func configureKernelAndTether() {
+	sys.WriteSysctl("/proc/sys/net/ipv4/ip_forward", "1")
+	sys.WriteSysctl("/proc/sys/net/ipv4/ip_nonlocal_bind", "1")
+	sys.WriteSysctl("/proc/sys/net/ipv4/conf/all/rp_filter", "0")
+	sys.WriteSysctl("/proc/sys/net/ipv4/conf/default/rp_filter", "0")
+	for _, globAndVal := range []struct {
+		pattern string
+		val     string
+	}{
+		{"/proc/sys/net/ipv4/conf/*/rp_filter", "0"},
+		{"/proc/sys/net/ipv4/conf/*/route_localnet", "1"},
+		{"/proc/sys/net/ipv4/conf/*/send_redirects", "0"},
+		{"/proc/sys/net/ipv4/conf/*/accept_redirects", "0"},
+	} {
+		if matches, err := filepath.Glob(globAndVal.pattern); err == nil {
+			for _, m := range matches {
+				sys.WriteSysctl(m, globAndVal.val)
+			}
+		}
+	}
+	sys.WriteSysctl("/proc/sys/net/ipv4/conf/all/route_localnet", "1")
+	sys.WriteSysctl("/proc/sys/net/ipv4/conf/default/route_localnet", "1")
+
+	if domain.DisableIPv6 {
+		sys.WriteSysctl("/proc/sys/net/ipv6/conf/all/disable_ipv6", "1")
+		sys.WriteSysctl("/proc/sys/net/ipv6/conf/default/disable_ipv6", "1")
+		if matches, err := filepath.Glob("/proc/sys/net/ipv6/conf/*/disable_ipv6"); err == nil {
+			for _, m := range matches {
+				sys.WriteSysctl(m, "1")
+			}
+		}
+		sys.RunCmdIgnoreErr("ip6tables", "-I", "FORWARD", "1", "-j", "DROP")
+		sys.RunCmdIgnoreErr("ip6tables", "-I", "OUTPUT", "1", "-j", "REJECT")
+	} else {
+		sys.WriteSysctl("/proc/sys/net/ipv6/conf/all/forwarding", "1")
+	}
+
+	sys.RunCmdIgnoreErr("settings", "put", "global", "tether_offload_disabled", "1")
+	sys.RunCmdIgnoreErr("ndc", "tether", "offload", "set", "false")
+	sys.RunCmdIgnoreErr("cmd", "connectivity", "tether", "offload", "set", "false")
+}
+
+func setupPolicyRouting() error {
+	CleanupPolicyRouting()
+	if err := sys.RunCmd("ip", "-4", "rule", "add",
+		"fwmark", domain.FwMark+"/"+domain.FwMask,
+		"lookup", strconv.Itoa(domain.RouteTable),
+		"pref", strconv.Itoa(domain.RulePref)); err != nil {
+		return err
+	}
+	return sys.RunCmd("ip", "-4", "route", "add",
+		"local", "0.0.0.0/0", "dev", "lo",
+		"table", strconv.Itoa(domain.RouteTable))
+}
+
+// CleanupPolicyRouting removes Passwall policy routing rules and table entries.
+func CleanupPolicyRouting() {
+	sys.RunCmdIgnoreErr("ip", "-4", "rule", "del", "fwmark", domain.FwMark+"/"+domain.FwMask, "lookup", strconv.Itoa(domain.RouteTable))
+	sys.RunCmdIgnoreErr("ip", "-4", "route", "flush", "table", strconv.Itoa(domain.RouteTable))
+}
+
+func policyRoutingActive() bool {
+	out, err := exec.Command("ip", "-4", "rule", "show").Output()
+	if err != nil {
+		return true
+	}
+	tableNeedle := "lookup " + strconv.Itoa(domain.RouteTable)
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, tableNeedle) {
+			return true
+		}
+	}
+	return false
+}
+
+func setupDoTBlockIptables(st PanelState) {
+	if !st.DNS.IsDNSRedirect() {
+		return
+	}
+	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "853", "-j", "REJECT")
+	if st.LocalhostProxy {
+		_ = sys.RunCmd("iptables", "-I", "OUTPUT", "1",
+			"-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+			"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+			"-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+		_ = sys.RunCmd("iptables", "-I", "OUTPUT", "1",
+			"-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+			"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+			"-p", "udp", "--dport", "853", "-j", "REJECT")
+	}
+}
+
+func setupQUICBlockIptables(st PanelState, tproxy bool) {
+	if !domain.BlockQUIC || st.ProxyMode == "direct" {
+		return
+	}
+	if err := sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "REJECT"); err != nil {
+		_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "DROP")
+	}
+	if !st.LocalhostProxy {
+		return
+	}
+	if tproxy {
+		if err := sys.RunCmd("iptables", "-I", "OUTPUT", "1",
+			"-m", "mark", "--mark", domain.FwMark+"/"+domain.FwMask,
+			"-p", "udp", "--dport", "443", "-j", "REJECT"); err == nil {
+			return
+		}
+	}
+	_ = sys.RunCmd("iptables", "-I", "OUTPUT", "1",
+		"-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+		"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
+}
+
+func setupSharedInputForwardMasquerade(portStr string) {
+	for _, proto := range []string{"tcp", "udp"} {
+		_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-p", proto, "--dport", portStr, "-j", "ACCEPT")
+		_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-p", proto, "--dport", "1053", "-j", "ACCEPT")
+	}
+	_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", "9090", "-j", "ACCEPT")
+
+	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT")
+	for i, iface := range []string{"ap+", "wlan+", "swlan+", "rndis+", "usb+", "eth+"} {
+		_ = sys.RunCmd("iptables", "-I", "FORWARD", strconv.Itoa(i+2), "-i", iface, "-j", "ACCEPT")
+	}
+
+	for _, cidr := range []string{"192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8"} {
+		_ = sys.RunCmd("iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-s", cidr, "-j", "MASQUERADE")
+	}
+}
+
+func setupTproxyIptables() error {
+	st := LoadState()
+	dnsRedirect := st.DNS.IsDNSRedirect()
+	tproxyTarget := strconv.Itoa(domain.TproxyPort)
+	markSpec := domain.FwMark + "/" + domain.FwMask
+
+	if err := sys.RunCmd("iptables", "-t", "mangle", "-N", "PASSWALL_PRE"); err != nil {
+		return err
+	}
+	if err := sys.RunCmd("iptables", "-t", "mangle", "-N", "PASSWALL_OUT"); err != nil {
+		return err
+	}
+
+	_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+		"-m", "mark", "--mark", domain.BypassHex+"/"+domain.BypassHex, "-j", "RETURN")
+	sys.RunCmdIgnoreErr("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+		"-p", "tcp", "-m", "socket", "-j", "ACCEPT")
+
+	_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+		"-m", "owner", "--gid-owner", strconv.Itoa(domain.XrayGID), "-j", "RETURN")
+	_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+		"-m", "mark", "--mark", domain.BypassHex+"/"+domain.BypassHex, "-j", "RETURN")
+
+	for _, proto := range []string{"tcp", "udp"} {
+		if dnsRedirect {
+			_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+				"-p", proto, "--dport", "53",
+				"-j", "TPROXY", "--on-port", tproxyTarget, "--on-ip", "127.0.0.1", "--tproxy-mark", markSpec)
+		} else {
+			_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+				"-p", proto, "--dport", "53", "-j", "RETURN")
+		}
+	}
+
+	sys.RunCmdIgnoreErr("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+		"-m", "mark", "!", "--mark", markSpec,
+		"-m", "addrtype", "--dst-type", "LOCAL", "-j", "RETURN")
+
+	for _, cidr := range domain.BypassCIDRsV4 {
+		_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE", "-d", cidr, "-j", "RETURN")
+	}
+
+	for _, proto := range []string{"tcp", "udp"} {
+		if err := sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_PRE",
+			"-p", proto,
+			"-j", "TPROXY", "--on-port", tproxyTarget, "--on-ip", "127.0.0.1", "--tproxy-mark", markSpec); err != nil {
+			return err
+		}
+	}
+
+	if !st.LocalhostProxy {
+		_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT", "-j", "RETURN")
+	} else {
+		for _, proto := range []string{"tcp", "udp"} {
+			if dnsRedirect {
+				_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+					"-p", proto, "--dport", "53",
+					"-j", "MARK", "--set-xmark", markSpec)
+			} else {
+				_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+					"-p", proto, "--dport", "53", "-j", "RETURN")
+			}
+		}
+		for _, cidr := range domain.BypassCIDRsV4 {
+			_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT", "-d", cidr, "-j", "RETURN")
+		}
+
+		if st.AppFilterMode == "proxy" {
+			for _, uid := range st.SelectedUIDs {
+				uidStr := strconv.Itoa(uid)
+				for _, proto := range []string{"tcp", "udp"} {
+					_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+						"-m", "owner", "--uid-owner", uidStr,
+						"-p", proto, "-j", "MARK", "--set-xmark", markSpec)
+				}
+			}
+		} else {
+			for _, uid := range st.SelectedUIDs {
+				_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+					"-m", "owner", "--uid-owner", strconv.Itoa(uid), "-j", "RETURN")
+			}
+			for _, proto := range []string{"tcp", "udp"} {
+				if err := sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
+					"-p", proto, "-j", "MARK", "--set-xmark", markSpec); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	setupQUICBlockIptables(st, true)
+	setupDoTBlockIptables(st)
+
+	if err := sys.RunCmd("iptables", "-t", "mangle", "-I", "PREROUTING", "1", "-j", "PASSWALL_PRE"); err != nil {
+		return err
+	}
+	if err := sys.RunCmd("iptables", "-t", "mangle", "-I", "OUTPUT", "1", "-j", "PASSWALL_OUT"); err != nil {
+		return err
+	}
+
+	_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-m", "mark", "--mark", markSpec, "-j", "ACCEPT")
+	setupSharedInputForwardMasquerade(tproxyTarget)
+	return nil
+}
+
+func setupRedirectIptables() error {
+	st := LoadState()
+	dnsRedirect := st.DNS.IsDNSRedirect()
+	redirPort := strconv.Itoa(domain.TproxyPort)
+
+	if err := sys.RunCmd("iptables", "-t", "nat", "-N", "PASSWALL_NAT_PRE"); err != nil {
+		return err
+	}
+	if err := sys.RunCmd("iptables", "-t", "nat", "-N", "PASSWALL_NAT_OUT"); err != nil {
+		return err
+	}
+
+	_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+		"-m", "owner", "--gid-owner", strconv.Itoa(domain.XrayGID), "-j", "RETURN")
+	_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+		"-m", "mark", "--mark", domain.BypassHex+"/"+domain.BypassHex, "-j", "RETURN")
+
+	for _, proto := range []string{"udp", "tcp"} {
+		if dnsRedirect {
+			_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE",
+				"-p", proto, "--dport", "53", "-j", "REDIRECT", "--to-ports", "1053")
+		} else {
+			_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE",
+				"-p", proto, "--dport", "53", "-j", "RETURN")
+		}
+	}
+
+	for _, cidr := range domain.BypassCIDRsV4 {
+		_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE", "-d", cidr, "-j", "RETURN")
+	}
+
+	setupQUICBlockIptables(st, false)
+	setupDoTBlockIptables(st)
+
+	if err := sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE",
+		"-p", "tcp", "-j", "REDIRECT", "--to-ports", redirPort); err != nil {
+		return err
+	}
+
+	if !st.LocalhostProxy {
+		_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT", "-j", "RETURN")
+	} else {
+		for _, proto := range []string{"udp", "tcp"} {
+			if dnsRedirect {
+				_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+					"-p", proto, "--dport", "53", "-j", "REDIRECT", "--to-ports", "1053")
+			} else {
+				_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+					"-p", proto, "--dport", "53", "-j", "RETURN")
+			}
+		}
+		for _, cidr := range domain.BypassCIDRsV4 {
+			_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT", "-d", cidr, "-j", "RETURN")
+		}
+
+		if st.AppFilterMode == "proxy" {
+			for _, uid := range st.SelectedUIDs {
+				_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+					"-m", "owner", "--uid-owner", strconv.Itoa(uid),
+					"-p", "tcp", "-j", "REDIRECT", "--to-ports", redirPort)
+			}
+		} else {
+			for _, uid := range st.SelectedUIDs {
+				_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+					"-m", "owner", "--uid-owner", strconv.Itoa(uid), "-j", "RETURN")
+			}
+			if err := sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
+				"-p", "tcp", "-j", "REDIRECT", "--to-ports", redirPort); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := sys.RunCmd("iptables", "-t", "nat", "-I", "PREROUTING", "1", "-j", "PASSWALL_NAT_PRE"); err != nil {
+		return err
+	}
+	if err := sys.RunCmd("iptables", "-t", "nat", "-I", "OUTPUT", "1", "-j", "PASSWALL_NAT_OUT"); err != nil {
+		return err
+	}
+
+	setupSharedInputForwardMasquerade(redirPort)
+	return nil
+}
+
+// CleanupIptables removes all Passwall mangle, nat, filter, and ip6tables rules and chains.
+func CleanupIptables() {
+	tproxyTarget := strconv.Itoa(domain.TproxyPort)
+	markSpec := domain.FwMark + "/" + domain.FwMask
+
+	for _, tableSpec := range []struct {
+		table  string
+		chains [][2]string
+	}{
+		{"mangle", [][2]string{{"PREROUTING", "PASSWALL_PRE"}, {"OUTPUT", "PASSWALL_OUT"}}},
+		{"nat", [][2]string{{"PREROUTING", "PASSWALL_NAT_PRE"}, {"OUTPUT", "PASSWALL_NAT_OUT"}}},
+	} {
+		for _, pair := range tableSpec.chains {
+			sys.RunCmdIgnoreErr("iptables", "-t", tableSpec.table, "-D", pair[0], "-j", pair[1])
+		}
+		for _, pair := range tableSpec.chains {
+			sys.RunCmdIgnoreErr("iptables", "-t", tableSpec.table, "-F", pair[1])
+			sys.RunCmdIgnoreErr("iptables", "-t", tableSpec.table, "-X", pair[1])
+		}
+	}
+
+	for _, cidr := range []string{"192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8"} {
+		sys.RunCmdIgnoreErr("iptables", "-t", "nat", "-D", "POSTROUTING", "-s", cidr, "-j", "MASQUERADE")
+	}
+
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-m", "mark", "--mark", markSpec, "-j", "ACCEPT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "tcp", "--dport", tproxyTarget, "-j", "ACCEPT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "udp", "--dport", tproxyTarget, "-j", "ACCEPT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "tcp", "--dport", "1053", "-j", "ACCEPT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "udp", "--dport", "1053", "-j", "ACCEPT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "INPUT", "-p", "tcp", "--dport", "9090", "-j", "ACCEPT")
+
+	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "443", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "443", "-j", "DROP")
+	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "853", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT")
+	for _, iface := range []string{"ap+", "wlan+", "swlan+", "rndis+", "usb+", "eth+"} {
+		sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-i", iface, "-j", "ACCEPT")
+	}
+
+	sys.RunCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "mark", "--mark", markSpec,
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+		"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+		"-p", "udp", "--dport", "443", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+		"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+		"-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
+	sys.RunCmdIgnoreErr("iptables", "-D", "OUTPUT", "-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+		"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+		"-p", "udp", "--dport", "853", "-j", "REJECT")
+	sys.RunCmdIgnoreErr("ip6tables", "-D", "FORWARD", "-j", "DROP")
+	sys.RunCmdIgnoreErr("ip6tables", "-D", "OUTPUT", "-j", "REJECT")
+}
+
+// SuperviseXray starts and restarts the Xray core child process until stopCh is closed.
+func SuperviseXray(stopCh <-chan struct{}, doneCh chan<- struct{}) {
+	defer close(doneCh)
+	sys.RaiseFileLimits()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+
+		log.Println("[passwall-droid] starting xray-core...")
+		assetDir := GetAssetDir()
+		cmd := exec.Command(XrayBin, "run", "-c", RuntimeConfig)
+		cmd.Dir = assetDir
+		cmd.Env = append(os.Environ(),
+			"XRAY_LOCATION_ASSET="+assetDir,
+			"xray.location.asset="+assetDir,
+			"V2RAY_LOCATION_ASSET="+assetDir,
+			"v2ray.location.asset="+assetDir,
+			"GOGC=80",
+			"GOMEMLIMIT=128MiB",
+		)
+		cmd.Stdout = LogSink
+		cmd.Stderr = LogSink
+
+		sys.ConfigureProcessCredentials(cmd, 0, domain.XrayGID)
+
+		if err := cmd.Start(); err != nil {
+			log.Printf("[passwall-droid] xray start error: %v; retrying in 3s", err)
+			time.Sleep(3 * time.Second)
+			continue
+		}
+		SetXrayPID(cmd.Process.Pid)
+
+		waitCh := make(chan error, 1)
+		go func() {
+			waitCh <- cmd.Wait()
+		}()
+
+		select {
+		case <-stopCh:
+			log.Println("[passwall-droid] stopping xray-core...")
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-waitCh:
+			case <-time.After(3 * time.Second):
+				_ = cmd.Process.Kill()
+			}
+			SetXrayPID(0)
+			return
+		case err := <-waitCh:
+			SetXrayPID(0)
+			log.Printf("[passwall-droid] xray exited (%v); restarting in 2s...", err)
+			time.Sleep(2 * time.Second)
+		}
+	}
+}
+
+// StartProxyEngine configures kernel/iptables rules, writes runtime JSON, and launches SuperviseXray.
+func StartProxyEngine() error {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+
+	if engineActive {
+		return nil
+	}
+
+	CleanupIptables()
+	configureKernelAndTether()
+	InvalidateXrayVersion()
+
+	if err := PrepareRuntimeConfig(useTproxy); err != nil {
+		return err
+	}
+
+	if useTproxy {
+		if err := setupPolicyRouting(); err != nil {
+			return err
+		}
+		if err := setupTproxyIptables(); err != nil {
+			CleanupPolicyRouting()
+			return err
+		}
+	} else {
+		if err := setupRedirectIptables(); err != nil {
+			return err
+		}
+	}
+
+	xrayStopCh = make(chan struct{})
+	xrayDoneCh = make(chan struct{})
+	engineActive = true
+	go SuperviseXray(xrayStopCh, xrayDoneCh)
+
+	modeName := "REDIRECT (nat)"
+	if useTproxy {
+		modeName = "TPROXY (mangle)"
+	}
+	log.Printf("[passwall-droid] proxy engine active (%s)", modeName)
+	return nil
+}
+
+// StopProxyEngine stops Xray and tears down all iptables and policy routing rules.
+func StopProxyEngine() {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+
+	if !engineActive {
+		CleanupIptables()
+		CleanupPolicyRouting()
+		return
+	}
+
+	close(xrayStopCh)
+	<-xrayDoneCh
+	SetXrayPID(0)
+	CleanupIptables()
+	CleanupPolicyRouting()
+	engineActive = false
+	log.Println("[passwall-droid] proxy engine stopped")
+}
+
+// RestartProxyEngine stops the active proxy engine and starts it cleanly again.
+func RestartProxyEngine() error {
+	StopProxyEngine()
+	time.Sleep(150 * time.Millisecond)
+	return StartProxyEngine()
+}
+
+// IsEngineActive reports whether the proxy engine is running and whether TPROXY mode is active.
+func IsEngineActive() (active, tproxy bool) {
+	engineMu.Lock()
+	active = engineActive
+	tproxy = useTproxy
+	engineMu.Unlock()
+	return active, tproxy
+}
+
+// RestartEngineIfActive restarts the proxy engine only if it is currently running.
+func RestartEngineIfActive() error {
+	active, _ := IsEngineActive()
+	if active {
+		return RestartProxyEngine()
+	}
+	return nil
+}
+
+// WatchdogLoop periodically ensures ip_forward, rp_filter, and iptables hooks stay intact while running.
+func WatchdogLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		active, tproxy := IsEngineActive()
+		if !active {
+			continue
+		}
+
+		sys.WriteSysctl("/proc/sys/net/ipv4/ip_forward", "1")
+		if matches, err := filepath.Glob("/proc/sys/net/ipv4/conf/*/rp_filter"); err == nil {
+			for _, m := range matches {
+				sys.WriteSysctl(m, "0")
+			}
+		}
+
+		if tproxy {
+			preErr := sys.RunCmd("iptables", "-t", "mangle", "-C", "PREROUTING", "-j", "PASSWALL_PRE")
+			outErr := sys.RunCmd("iptables", "-t", "mangle", "-C", "OUTPUT", "-j", "PASSWALL_OUT")
+			if preErr != nil || outErr != nil || !policyRoutingActive() {
+				log.Println("[passwall-droid] watchdog: restoring flushed TPROXY/policy routing rules...")
+				engineMu.Lock()
+				CleanupIptables()
+				_ = setupPolicyRouting()
+				_ = setupTproxyIptables()
+				engineMu.Unlock()
+			}
+		} else {
+			preErr := sys.RunCmd("iptables", "-t", "nat", "-C", "PREROUTING", "-j", "PASSWALL_NAT_PRE")
+			outErr := sys.RunCmd("iptables", "-t", "nat", "-C", "OUTPUT", "-j", "PASSWALL_NAT_OUT")
+			if preErr != nil || outErr != nil {
+				log.Println("[passwall-droid] watchdog: restoring flushed REDIRECT rules...")
+				engineMu.Lock()
+				CleanupIptables()
+				_ = setupRedirectIptables()
+				engineMu.Unlock()
+			}
+		}
+	}
+}

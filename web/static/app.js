@@ -1,0 +1,1737 @@
+var cachedApps = [];
+var cachedNodes = [];
+var cachedSubs = [];
+var selectedUIDMap = {};
+var subInitialized = false;
+var dnsInitialized = false;
+var checkingConn = false;
+var connCheckedOnce = false;
+var currentEditTab = "visual";
+var editingBaseOutbound = null;
+
+function req(method, url, body, cb) {
+  var xhr = new XMLHttpRequest();
+  xhr.open(method, url, true);
+  if (body) { xhr.setRequestHeader("Content-Type", "application/json"); }
+  xhr.onreadystatechange = function () {
+    if (xhr.readyState === 4) { cb(xhr.status, xhr.responseText); }
+  };
+  xhr.send(body ? JSON.stringify(body) : null);
+}
+
+function showMsg(txt) {
+  var el = document.getElementById("toast");
+  el.innerHTML = txt;
+  setTimeout(function () { if (el.innerHTML === txt) { el.innerHTML = ""; } }, 4500);
+}
+
+function showTab(name) {
+  var tabs = ["status", "nodes", "dns", "geo", "apps", "config", "logs"];
+  for (var i = 0; i < tabs.length; i++) {
+    var t = tabs[i];
+    var tabEl = document.getElementById("t-" + t);
+    var panelEl = document.getElementById("p-" + t);
+    if (tabEl) tabEl.className = (t === name) ? "tab active" : "tab";
+    if (panelEl) panelEl.className = (t === name) ? "card" : "card hidden";
+  }
+  if (name === "status") { refreshStatus(); }
+  if (name === "dns") { loadDNS(); }
+  if (name === "geo") { loadGeo(); }
+  if (name === "apps") { loadApps(); }
+  if (name === "config") { loadConfig(); }
+  if (name === "logs") { loadLogs(); }
+  schedulePoll();
+}
+
+function setDNSField(id, val) {
+  document.getElementById(id).value = val;
+}
+
+function applyDNSUI(d) {
+  if (!d) return;
+  document.getElementById("dnsRemoteInput").value = d.remote_dns || "tcp://1.1.1.1";
+  document.getElementById("dnsDirectInput").value = d.direct_dns || "1.1.1.1";
+  var fallbackQS = d.query_strategy || "UseIPv4";
+  document.getElementById("dnsRemoteStrategySel").value = d.remote_query_strategy || fallbackQS;
+  document.getElementById("dnsDirectStrategySel").value = d.direct_query_strategy || fallbackQS;
+  document.getElementById("dnsRedirectChk").checked = (d.dns_redirect !== false);
+}
+
+function loadDNS() {
+  req("GET", "/api/dns", null, function (code, text) {
+    if (code !== 200) { return; }
+    var d = JSON.parse(text);
+    applyDNSUI(d);
+    dnsInitialized = true;
+  });
+}
+
+function saveDNS() {
+  var r = document.getElementById("dnsRemoteInput").value;
+  var d = document.getElementById("dnsDirectInput").value;
+  var rs = document.getElementById("dnsRemoteStrategySel").value;
+  var ds = document.getElementById("dnsDirectStrategySel").value;
+  var rd = document.getElementById("dnsRedirectChk").checked;
+  var combined = (rs === ds) ? rs : "UseIP";
+  showMsg("Applying DNS settings and reloading engine...");
+  req("POST", "/api/dns", {
+    remote_dns: r,
+    direct_dns: d,
+    query_strategy: combined,
+    remote_query_strategy: rs,
+    direct_query_strategy: ds,
+    dns_redirect: rd
+  }, function (code, text) {
+    if (code === 200) {
+      showMsg("DNS updated and proxy engine restarted.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("DNS error: " + (err.error || text));
+    }
+  });
+}
+
+var GEO_PRESETS = {
+  chocolate4u: {
+    label: "Chocolate4U/Iran-v2ray-rules",
+    shortLabel: "Chocolate4U",
+    geoip: "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+  },
+  fdeghy: {
+    label: "FDeghy/Iran-v2ray-rules",
+    shortLabel: "FDeghy",
+    geoip: "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+  },
+  loyalsoldier: {
+    label: "Loyalsoldier/v2ray-rules-dat",
+    shortLabel: "Loyalsoldier",
+    geoip: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+    geosite: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
+  }
+};
+var installedGeoSource = "";
+
+function normalizeGeoPresetKey(preset) {
+  var k = String(preset || "").toLowerCase().trim();
+  if (k === "iran") return "chocolate4u";
+  if (k === "v2fly") return "loyalsoldier";
+  if (GEO_PRESETS[k]) return k;
+  if (k === "custom") return "custom";
+  return "";
+}
+
+function geoSourceLabel(key) {
+  var norm = normalizeGeoPresetKey(key);
+  if (norm && GEO_PRESETS[norm]) return GEO_PRESETS[norm].label;
+  if (norm === "custom") return "Custom URLs";
+  return "Default";
+}
+
+function detectGeoPresetFromInputs() {
+  var ipEl = document.getElementById("geoIpUrlInput");
+  var siteEl = document.getElementById("geoSiteUrlInput");
+  var ipUrl = ipEl ? ipEl.value.trim() : "";
+  var siteUrl = siteEl ? siteEl.value.trim() : "";
+  var keys = ["chocolate4u", "fdeghy", "loyalsoldier"];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (ipUrl === GEO_PRESETS[k].geoip && siteUrl === GEO_PRESETS[k].geosite) {
+      return k;
+    }
+  }
+  return "custom";
+}
+
+function syncGeoSourceSelection() {
+  var selected = detectGeoPresetFromInputs();
+  var selEl = document.getElementById("geoSourceSel");
+  if (selEl) { selEl.value = selected; }
+
+  var keys = ["chocolate4u", "fdeghy", "loyalsoldier"];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var btn = document.getElementById("geoPreset-" + k);
+    if (btn) {
+      btn.className = (selected === k) ? "btn-sm btn-active" : "btn-sm";
+    }
+  }
+
+  var hintEl = document.getElementById("geoSourceHint");
+  var updBtn = document.getElementById("btnUpdateGeo");
+  var instNorm = normalizeGeoPresetKey(installedGeoSource);
+  var switching = !!(instNorm && selected !== instNorm);
+  if (hintEl) {
+    if (switching && selected !== "custom") {
+      hintEl.innerHTML = "Selected <b>" + esc(geoSourceLabel(selected)) + "</b> (installed: " + esc(geoSourceLabel(instNorm)) + "). Tap <b>Switch &amp; Update Geo Files</b> to download and apply.";
+    } else if (selected !== "custom") {
+      hintEl.innerHTML = "Active preset: <b>" + esc(geoSourceLabel(selected)) + "</b>. Tap <b>Update Geo Files</b> to fetch the latest release.";
+    } else {
+      hintEl.innerHTML = "Using custom GeoIP / GeoSite URLs. Tap <b>Update Geo Files</b> to download.";
+    }
+  }
+  if (updBtn && !updBtn.disabled) {
+    updBtn.innerHTML = switching ? "Switch &amp; Update Geo Files" : "Update Geo Files";
+  }
+}
+
+function loadGeo() {
+  req("GET", "/api/geo", null, function (code, text) {
+    if (code !== 200) { return; }
+    var d = JSON.parse(text);
+    document.getElementById("geoDomainStrategySel").value = d.domain_strategy || "IPIfNonMatch";
+    document.getElementById("geoDomainMatcherSel").value = d.domain_matcher || "hybrid";
+    document.getElementById("geoBypassIranChk").checked = (d.bypass_iran !== false);
+    document.getElementById("geoBypassCNChk").checked = (d.bypass_cn !== false);
+    document.getElementById("geoBlockAdsChk").checked = (d.block_ads !== false);
+
+    document.getElementById("geoDirectDomains").value = (d.direct_domains || []).join("\n");
+    document.getElementById("geoDirectIPs").value = (d.direct_ips || []).join("\n");
+    document.getElementById("geoProxyDomains").value = (d.proxy_domains || []).join("\n");
+    document.getElementById("geoProxyIPs").value = (d.proxy_ips || []).join("\n");
+    document.getElementById("geoBlockDomains").value = (d.block_domains || []).join("\n");
+    document.getElementById("geoBlockIPs").value = (d.block_ips || []).join("\n");
+
+    document.getElementById("geoIpUrlInput").value = d.geoip_url || "";
+    document.getElementById("geoSiteUrlInput").value = d.geosite_url || "";
+    var geoInsEl = document.getElementById("geoInsecureChk");
+    if (geoInsEl) geoInsEl.checked = !!d.insecure;
+
+    installedGeoSource = d.installed_geo_source || d.geo_source || "";
+    var badgeEl = document.getElementById("geoSourceBadge");
+    if (badgeEl) {
+      var instKey = normalizeGeoPresetKey(installedGeoSource);
+      var shortLbl = (instKey && GEO_PRESETS[instKey]) ? GEO_PRESETS[instKey].shortLabel : geoSourceLabel(instKey);
+      badgeEl.innerHTML = "Installed: " + esc(shortLbl);
+    }
+    syncGeoSourceSelection();
+
+    var assetDir = (d.assets && d.assets.asset_dir) || "";
+    document.getElementById("geoAssetMeta").innerHTML =
+      "Last updated: " + (d.last_geo_update || "Never") + (assetDir ? (" | Path: " + esc(assetDir)) : "");
+
+    var ipBox = document.getElementById("geoipStatus");
+    if (ipBox) {
+      if (d.assets && d.assets.geoip && d.assets.geoip.exists) {
+        ipBox.innerHTML = esc(d.assets.geoip.size_formatted) + "<br><span style=\"color:#64748b\">" + esc(d.assets.geoip.mod_time) + "</span>";
+      } else {
+        ipBox.innerHTML = "<span style=\"color:#f87171\">Not installed</span>";
+      }
+    }
+
+    var siteBox = document.getElementById("geositeStatus");
+    if (siteBox) {
+      if (d.assets && d.assets.geosite && d.assets.geosite.exists) {
+        siteBox.innerHTML = esc(d.assets.geosite.size_formatted) + "<br><span style=\"color:#64748b\">" + esc(d.assets.geosite.mod_time) + "</span>";
+      } else {
+        siteBox.innerHTML = "<span style=\"color:#f87171\">Not installed</span>";
+      }
+    }
+  });
+}
+
+function parseLines(id) {
+  var val = document.getElementById(id).value;
+  var arr = val.split("\n");
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var s = arr[i].trim();
+    if (s) { out.push(s); }
+  }
+  return out;
+}
+
+function saveGeo() {
+  var selEl = document.getElementById("geoSourceSel");
+  var body = {
+    domain_strategy: document.getElementById("geoDomainStrategySel").value,
+    domain_matcher: document.getElementById("geoDomainMatcherSel").value,
+    bypass_iran: document.getElementById("geoBypassIranChk").checked,
+    bypass_cn: document.getElementById("geoBypassCNChk").checked,
+    block_ads: document.getElementById("geoBlockAdsChk").checked,
+    direct_domains: parseLines("geoDirectDomains"),
+    direct_ips: parseLines("geoDirectIPs"),
+    proxy_domains: parseLines("geoProxyDomains"),
+    proxy_ips: parseLines("geoProxyIPs"),
+    block_domains: parseLines("geoBlockDomains"),
+    block_ips: parseLines("geoBlockIPs"),
+    geo_source: selEl ? selEl.value : "",
+    geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
+  };
+  showMsg("Saving geo routing rules and updating engine...");
+  req("POST", "/api/geo", body, function (code, text) {
+    if (code === 200) {
+      showMsg("Geo rules updated and proxy engine restarted.");
+      loadGeo();
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Geo rules error: " + (err.error || text));
+    }
+  });
+}
+
+function saveGeoSource() {
+  var selEl = document.getElementById("geoSourceSel");
+  var body = {
+    geo_source: selEl ? selEl.value : "",
+    geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
+  };
+  showMsg("Saving geo ruleset source URLs...");
+  req("POST", "/api/geo", body, function (code, text) {
+    if (code === 200) {
+      showMsg("Geo source URLs saved.");
+      loadGeo();
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Geo source error: " + (err.error || text));
+    }
+  });
+}
+
+function updateGeoDatabases() {
+  var btn = document.getElementById("btnUpdateGeo");
+  if (btn) { btn.disabled = true; }
+  var selEl = document.getElementById("geoSourceSel");
+  var srcVal = selEl ? selEl.value : "";
+  showMsg("Downloading GeoIP and GeoSite databases (" + geoSourceLabel(srcVal) + ") over direct WAN...");
+  var body = {
+    geo_source: srcVal,
+    geoip_url: document.getElementById("geoIpUrlInput").value.trim(),
+    geosite_url: document.getElementById("geoSiteUrlInput").value.trim(),
+    insecure: !!(document.getElementById("geoInsecureChk") && document.getElementById("geoInsecureChk").checked)
+  };
+  req("POST", "/api/geo/update", body, function (code, text) {
+    if (btn) { btn.disabled = false; }
+    syncGeoSourceSelection();
+    if (code === 200) {
+      var res = {};
+      try { res = JSON.parse(text); } catch (e) { }
+      showMsg("Geo databases updated (" + geoSourceLabel(res.installed_geo_source || srcVal) + ").");
+      loadGeo();
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Geo update error: " + (err.error || text));
+    }
+  });
+}
+
+function onGeoSourceSelect(val) {
+  if (val === "custom") {
+    syncGeoSourceSelection();
+    var ipEl = document.getElementById("geoIpUrlInput");
+    if (ipEl) { ipEl.focus(); }
+    return;
+  }
+  setGeoPreset(val);
+}
+
+function setGeoPreset(preset) {
+  var key = normalizeGeoPresetKey(preset);
+  if (key && GEO_PRESETS[key]) {
+    document.getElementById("geoIpUrlInput").value = GEO_PRESETS[key].geoip;
+    document.getElementById("geoSiteUrlInput").value = GEO_PRESETS[key].geosite;
+  }
+  syncGeoSourceSelection();
+}
+
+function checkConn() {
+  if (checkingConn) { return; }
+  checkingConn = true;
+  var gEl = document.getElementById("connGoogle");
+  var ghEl = document.getElementById("connGithub");
+  var btn = document.getElementById("btnCheckConn");
+  if (gEl) { gEl.className = "conn-pill conn-wait"; gEl.innerHTML = "Google: ..."; }
+  if (ghEl) { ghEl.className = "conn-pill conn-wait"; ghEl.innerHTML = "GitHub: ..."; }
+  if (btn) { btn.disabled = true; }
+
+  req("GET", "/api/connectivity", null, function (code, text) {
+    checkingConn = false;
+    if (btn) { btn.disabled = false; }
+    if (code !== 200) {
+      if (gEl) { gEl.className = "conn-pill conn-err"; gEl.innerHTML = "Google: Fail"; }
+      if (ghEl) { ghEl.className = "conn-pill conn-err"; ghEl.innerHTML = "GitHub: Fail"; }
+      return;
+    }
+    var res = JSON.parse(text);
+    if (gEl) {
+      if (res.google && res.google.reachable) {
+        gEl.className = "conn-pill conn-ok";
+        gEl.innerHTML = "Google: " + res.google.latency_ms + "ms";
+      } else {
+        gEl.className = "conn-pill conn-err";
+        gEl.innerHTML = "Google: " + ((res.google && res.google.status) || "Fail");
+      }
+    }
+    if (ghEl) {
+      if (res.github && res.github.reachable) {
+        ghEl.className = "conn-pill conn-ok";
+        ghEl.innerHTML = "GitHub: " + res.github.latency_ms + "ms";
+      } else {
+        ghEl.className = "conn-pill conn-err";
+        ghEl.innerHTML = "GitHub: " + ((res.github && res.github.status) || "Fail");
+      }
+    }
+  });
+}
+
+function toggleLocalhostProxy(checked) {
+  showMsg((checked ? "Enabling" : "Disabling") + " localhost proxy...");
+  req("POST", "/api/localhost_proxy", { localhost_proxy: checked }, function (code, text) {
+    if (code === 200) {
+      showMsg("Localhost proxy " + (checked ? "enabled." : "disabled."));
+      refreshStatus();
+    } else {
+      showMsg("Error setting localhost proxy: " + text);
+    }
+  });
+}
+
+function toggleAllowInsecureVless(checked) {
+  showMsg((checked ? "Enabling" : "Disabling") + " VLESS without TLS/encryption bypass...");
+  req("POST", "/api/vless_insecure", { allow_insecure_vless: !!checked }, function (code, text) {
+    if (code === 200) {
+      showMsg("VLESS without TLS/encryption bypass " + (checked ? "enabled." : "disabled."));
+      refreshStatus();
+    } else {
+      var err = text;
+      try { err = JSON.parse(text).error || text; } catch (e) { }
+      showMsg("Error updating VLESS switcher: " + err);
+      refreshStatus();
+    }
+  });
+}
+
+function setAllowInsecureVless(val) {
+  var el = document.getElementById("allowInsecureVlessChk");
+  if (el) { el.checked = !!val; }
+  toggleAllowInsecureVless(!!val);
+}
+
+function refreshStatus() {
+  req("GET", "/api/status", null, function (code, text) {
+    if (code !== 200) { return; }
+    var d = JSON.parse(text);
+    var b = document.getElementById("statusBadge");
+    b.innerHTML = d.running ? "RUNNING" : "STOPPED";
+    b.className = d.running ? "badge on" : "badge off";
+    document.getElementById("modVerBadge").innerHTML = esc(d.module_version || "v1.2.7");
+    document.getElementById("metaLine").innerHTML =
+      "Xray: " + esc(d.xray_version || "Unknown") + " | Netfilter: " + esc(d.net_mode) + " | PID: " + d.daemon_pid;
+
+    // Battery & Resource Metrics
+    var batText = (typeof d.battery_pct === "number" && d.battery_pct >= 0) ? (d.battery_pct + "%") : "N/A";
+    var batStatus = d.battery_status ? (" (" + d.battery_status + ")") : "";
+    var elBat = document.getElementById("statBattery");
+    if (elBat) elBat.innerHTML = "🔋 Battery: " + batText + batStatus;
+    var elCardBat = document.getElementById("statCardBattery");
+    if (elCardBat) elCardBat.innerHTML = batText;
+    var elCardBatSt = document.getElementById("statCardBatteryStatus");
+    if (elCardBatSt) elCardBatSt.innerHTML = "Status: " + (d.battery_status || "Standard");
+
+    var modCPU = (typeof d.module_cpu === "number") ? (d.module_cpu.toFixed(1) + "%") : "--";
+    var modRAM = d.module_ram_str || "--";
+    var elMod = document.getElementById("statModule");
+    if (elMod) elMod.innerHTML = "Module: " + modCPU + " | " + modRAM;
+    var elCardModCPU = document.getElementById("statCardModuleCPU");
+    if (elCardModCPU) elCardModCPU.innerHTML = "CPU: " + modCPU;
+    var elCardModRAM = document.getElementById("statCardModuleRAM");
+    if (elCardModRAM) elCardModRAM.innerHTML = "RAM: " + modRAM + " (PID " + d.daemon_pid + ")";
+
+    var xrayRunning = (d.xray_pid > 0);
+    var xrayCPU = xrayRunning ? ((typeof d.xray_cpu === "number") ? (d.xray_cpu.toFixed(1) + "%") : "--") : "Stopped";
+    var xrayRAM = xrayRunning ? (d.xray_ram_str || "--") : "0 B";
+    var elXray = document.getElementById("statXray");
+    if (elXray) elXray.innerHTML = "Xray: " + xrayCPU + " | " + xrayRAM;
+    var elCardXrayCPU = document.getElementById("statCardXrayCPU");
+    if (elCardXrayCPU) elCardXrayCPU.innerHTML = "CPU: " + xrayCPU;
+    var elCardXrayRAM = document.getElementById("statCardXrayRAM");
+    if (elCardXrayRAM) elCardXrayRAM.innerHTML = "RAM: " + xrayRAM + (xrayRunning ? (" (PID " + d.xray_pid + ")") : "");
+
+    var elCardPIDs = document.getElementById("statCardPIDs");
+    if (elCardPIDs) elCardPIDs.innerHTML = "M:" + d.daemon_pid + " | X:" + (d.xray_pid || "--");
+    var elCardNet = document.getElementById("statCardNetMode");
+    if (elCardNet) elCardNet.innerHTML = esc(d.net_mode || "--");
+
+    var tr = d.traffic || {};
+    var elNetIn = document.getElementById("statCardNetIn");
+    var elNetInTot = document.getElementById("statCardNetInTotal");
+    var elNetOut = document.getElementById("statCardNetOut");
+    var elNetOutTot = document.getElementById("statCardNetOutTotal");
+    var elNetIfs = document.getElementById("statCardNetIfs");
+    if (elNetIn) elNetIn.innerHTML = esc(tr.rx_speed_str || "0 B/s");
+    if (elNetInTot) elNetInTot.innerHTML = "Total: " + esc(tr.rx_total_str || "0 B");
+    if (elNetOut) elNetOut.innerHTML = esc(tr.tx_speed_str || "0 B/s");
+    if (elNetOutTot) elNetOutTot.innerHTML = "Total: " + esc(tr.tx_total_str || "0 B");
+    if (elNetIfs) {
+      var ifList = tr.interfaces || [];
+      elNetIfs.innerHTML = ifList.length ? esc(ifList.join(", ")) : (tr.available ? "Idle" : "N/A");
+    }
+
+    var elCardNode = document.getElementById("statCardActiveNode");
+    if (elCardNode) {
+      var actNode = null;
+      var nds = d.nodes || [];
+      for (var ni = 0; ni < nds.length; ni++) {
+        if (nds[ni].id === d.active_node) { actNode = nds[ni]; break; }
+      }
+      if (actNode) {
+        var lat = (actNode.latency_ms > 0) ? (actNode.latency_ms + " ms") : "--";
+        elCardNode.innerHTML = "<b>" + esc(actNode.name) + "</b> &bull; " +
+          esc(actNode.protocol.toUpperCase()) + " &bull; " + esc(actNode.address) + ":" + actNode.port +
+          " &bull; Latency: " + lat;
+      } else {
+        elCardNode.innerHTML = '<span style="color:#f59e0b">No proxy node currently active</span>';
+      }
+    }
+
+    var chk = document.getElementById("localhostProxyChk");
+    if (chk) {
+      chk.checked = (d.localhost_proxy !== false);
+    }
+
+    var vlessChk = document.getElementById("allowInsecureVlessChk");
+    if (vlessChk) {
+      vlessChk.checked = !!d.allow_insecure_vless;
+    }
+    var vlessAlert = document.getElementById("vlessInsecureAlert");
+    if (vlessAlert) {
+      vlessAlert.className = (d.vless_insecure_needed && !d.allow_insecure_vless) ? "alert-warn" : "alert-warn hidden";
+    }
+
+    if (d.running && !connCheckedOnce) {
+      connCheckedOnce = true;
+      checkConn();
+    } else if (!d.running) {
+      var gEl = document.getElementById("connGoogle");
+      var ghEl = document.getElementById("connGithub");
+      if (gEl) { gEl.className = "conn-pill"; gEl.innerHTML = "Google: Stopped"; }
+      if (ghEl) { ghEl.className = "conn-pill"; ghEl.innerHTML = "GitHub: Stopped"; }
+    }
+
+    var modes = ["rule", "global", "direct"];
+    for (var i = 0; i < modes.length; i++) {
+      var m = modes[i];
+      document.getElementById("mode-" + m).className = (d.proxy_mode === m) ? "btn-active" : "";
+    }
+    if (!dnsInitialized && d.dns) {
+      applyDNSUI(d.dns);
+      dnsInitialized = true;
+    }
+    cachedSubs = d.subscriptions || [];
+    renderSubs(cachedSubs);
+    var totalSubNodes = 0;
+    for (var si = 0; si < cachedSubs.length; si++) {
+      totalSubNodes += (cachedSubs[si].node_count || 0);
+    }
+    var metaEl = document.getElementById("subMeta");
+    if (metaEl) {
+      if (cachedSubs.length > 0) {
+        metaEl.innerHTML = "Subscriptions: " + cachedSubs.length + " (" + totalSubNodes + " nodes) | Last updated: " + esc(d.last_sub_update || "Never");
+      } else {
+        metaEl.innerHTML = "No subscriptions configured | Last updated: " + esc(d.last_sub_update || "Never");
+      }
+    }
+
+    cachedNodes = d.nodes || [];
+    renderNodes(d.nodes || [], d.active_node || "");
+  });
+}
+
+function renderSubs(subs) {
+  var box = document.getElementById("subList");
+  if (!box) return;
+  if (!subs || !subs.length) {
+    box.innerHTML = "";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < subs.length; i++) {
+    var s = subs[i];
+    var enabled = (s.enabled !== false);
+    var autoTxt = (s.auto_update_hours > 0) ? ("Every " + s.auto_update_hours + "h") : "Manual";
+    var cnt = s.node_count || 0;
+    html += '<div class="node-item" style="' + (enabled ? '' : 'opacity:0.65;') + '">' +
+      '<div class="node-info"><b>' + esc(s.name || 'Sub') + '</b> ' +
+      '<span class="badge-ver">' + cnt + ' nodes</span> ' +
+      '<span class="badge-ver">' + esc(autoTxt) + '</span>' +
+      (enabled ? '' : ' <span class="badge-ver" style="background:#7f1d1d;color:#fca5a5">Disabled</span>') +
+      '<div class="node-sub">' + esc(s.url) + '</div>' +
+      '<div class="node-sub">Last update: ' + esc(s.last_update || 'Never') + '</div></div>' +
+      '<div class="row">' +
+      '<button class="btn-blue btn-sm" type="button" onclick="fetchSub(\'' + escAttr(s.id) + '\')">Update</button>' +
+      '<button class="btn-sm" type="button" onclick="editSub(\'' + escAttr(s.id) + '\')">Edit</button>' +
+      '<button class="btn-sm" type="button" onclick="toggleSub(\'' + escAttr(s.id) + '\')">' + (enabled ? 'Disable' : 'Enable') + '</button>' +
+      '<button class="btn-red btn-sm" type="button" onclick="deleteSub(\'' + escAttr(s.id) + '\')">X</button>' +
+      '</div></div>';
+  }
+  box.innerHTML = html;
+}
+
+function renderNodes(nodes, activeId) {
+  var box = document.getElementById("nodeList");
+  if (!nodes.length) {
+    box.innerHTML = '<div class="meta" style="color:#f59e0b;padding:6px 0;">⚠ No proxy nodes imported. Foreign sites (e.g. Google) require an active node to bypass censorship.</div>';
+    return;
+  }
+  var subNameMap = {};
+  for (var si = 0; si < cachedSubs.length; si++) {
+    subNameMap[cachedSubs[si].id] = cachedSubs[si].name;
+  }
+  var html = "";
+  if (!activeId) {
+    html += '<div class="meta" style="color:#f59e0b;margin-bottom:6px;">⚠ No node currently active. Click &quot;Use&quot; on a node below to route traffic through it.</div>';
+  }
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    var sel = (n.id === activeId);
+    var latHtml = "";
+    if (n.latency_ms > 0) {
+      var cls = n.latency_ms < 250 ? "lat lat-ok" : "lat lat-slow";
+      latHtml = '<span class="' + cls + '">' + n.latency_ms + ' ms</span>';
+    } else if (n.latency_ms < 0) {
+      latHtml = '<span class="lat lat-err">Timeout</span>';
+    }
+    var srcLbl = n.sub_id ? (subNameMap[n.sub_id] || 'sub') : (n.group || 'manual');
+    html += '<div class="node-item' + (sel ? ' selected' : '') + '">' +
+      '<div class="node-info"><b>' + esc(n.name) + '</b><div class="node-sub">' +
+      esc(n.protocol.toUpperCase()) + ' (' + esc(srcLbl) + ') - ' + esc(n.address) + ':' + n.port + '</div></div>' +
+      '<div class="row">' + latHtml +
+      '<button class="btn-sm" onclick="pingOne(\'' + escAttr(n.id) + '\')">Ping</button>' +
+      '<button class="btn-blue btn-sm" onclick="openEditNode(\'' + escAttr(n.id) + '\')">Edit</button>' +
+      (sel ? '' : '<button class="btn-blue btn-sm" onclick="nodeAct(\'select\',\'' + escAttr(n.id) + '\')">Use</button>') +
+      '<button class="btn-red btn-sm" onclick="nodeAct(\'delete\',\'' + escAttr(n.id) + '\')">X</button>' +
+      '</div></div>';
+  }
+  box.innerHTML = html;
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escAttr(s) {
+  return String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function ctrl(action) {
+  showMsg("Executing " + action + "...");
+  req("POST", "/api/control", { action: action }, function (code, text) {
+    if (code === 200) { showMsg("Action " + action + " completed."); }
+    else { showMsg("Error: " + text); }
+    refreshStatus();
+  });
+}
+
+function setMode(mode) {
+  var modes = ["rule", "global", "direct"];
+  for (var i = 0; i < modes.length; i++) {
+    var el = document.getElementById("mode-" + modes[i]);
+    if (el) el.className = (modes[i] === mode ? "btn-active" : "");
+  }
+  showMsg("Switching to " + mode.toUpperCase() + " mode and restarting engine...");
+  req("POST", "/api/mode", { proxy_mode: mode }, function (code, text) {
+    if (code === 200) {
+      showMsg("Active mode: " + mode.toUpperCase() + " (service restarted)");
+    } else {
+      showMsg("Mode update failed: " + text);
+    }
+    setTimeout(refreshStatus, 300);
+  });
+}
+
+function resetSubForm() {
+  var idEl = document.getElementById("subEditId");
+  if (idEl) idEl.value = "";
+  var nameEl = document.getElementById("subNameInput");
+  if (nameEl) nameEl.value = "";
+  var urlEl = document.getElementById("subUrlInput");
+  if (urlEl) urlEl.value = "";
+  var hrsEl = document.getElementById("subAutoSel");
+  if (hrsEl) hrsEl.value = "0";
+  var insEl = document.getElementById("subInsecureChk");
+  if (insEl) insEl.checked = false;
+  var titleEl = document.getElementById("subFormTitle");
+  if (titleEl) titleEl.innerHTML = "Add Subscription";
+  var btnFetch = document.getElementById("btnSaveSubFetch");
+  if (btnFetch) btnFetch.innerHTML = "Add &amp; Fetch";
+  var btnSave = document.getElementById("btnSaveSubOnly");
+  if (btnSave) btnSave.innerHTML = "Save";
+  var btnCancel = document.getElementById("btnCancelSubEdit");
+  if (btnCancel) btnCancel.className = "btn-sm hidden";
+}
+
+function editSub(id) {
+  var s = null;
+  for (var i = 0; i < cachedSubs.length; i++) {
+    if (cachedSubs[i].id === id) { s = cachedSubs[i]; break; }
+  }
+  if (!s) return;
+  document.getElementById("subEditId").value = s.id || "";
+  document.getElementById("subNameInput").value = s.name || "";
+  document.getElementById("subUrlInput").value = s.url || "";
+  document.getElementById("subAutoSel").value = String(s.auto_update_hours || 0);
+  document.getElementById("subInsecureChk").checked = !!s.insecure;
+  var titleEl = document.getElementById("subFormTitle");
+  if (titleEl) titleEl.innerHTML = "Edit Subscription";
+  var btnFetch = document.getElementById("btnSaveSubFetch");
+  if (btnFetch) btnFetch.innerHTML = "Save &amp; Fetch";
+  var btnSave = document.getElementById("btnSaveSubOnly");
+  if (btnSave) btnSave.innerHTML = "Save Changes";
+  var btnCancel = document.getElementById("btnCancelSubEdit");
+  if (btnCancel) btnCancel.className = "btn-sm";
+}
+
+function saveSub(fetchNow) {
+  var editId = document.getElementById("subEditId") ? document.getElementById("subEditId").value : "";
+  var nameVal = document.getElementById("subNameInput") ? document.getElementById("subNameInput").value.trim() : "";
+  var u = document.getElementById("subUrlInput").value.trim();
+  if (!u) {
+    showMsg("Enter a subscription URL first.");
+    return;
+  }
+  var hrs = parseInt(document.getElementById("subAutoSel").value, 10) || 0;
+  var insecure = document.getElementById("subInsecureChk").checked;
+  if (fetchNow) { showMsg("Fetching subscription over direct WAN..."); }
+  var payload = {
+    action: editId ? "edit" : "add",
+    id: editId,
+    name: nameVal,
+    url: u,
+    sub_url: u,
+    auto_update_hours: hrs,
+    insecure: insecure,
+    sub_insecure: insecure,
+    fetch_now: !!fetchNow
+  };
+  req("POST", "/api/sub", payload, function (code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      showMsg(fetchNow ? ("Imported " + res.imported + " subscription nodes.") : (editId ? "Subscription updated." : "Subscription added."));
+      resetSubForm();
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      if (err.id && document.getElementById("subEditId")) {
+        document.getElementById("subEditId").value = err.id;
+        var tEl = document.getElementById("subFormTitle");
+        if (tEl) tEl.innerHTML = "Edit Subscription";
+        var bF = document.getElementById("btnSaveSubFetch");
+        if (bF) bF.innerHTML = "Save &amp; Fetch";
+        var bC = document.getElementById("btnCancelSubEdit");
+        if (bC) bC.className = "btn-sm";
+      }
+      showMsg("Sub error: " + (err.error || text));
+      refreshStatus();
+    }
+  });
+}
+
+function fetchSub(id) {
+  showMsg("Updating subscription over direct WAN...");
+  req("POST", "/api/sub", { action: "fetch", id: id }, function (code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      showMsg("Updated subscription (" + res.imported + " nodes). Active node preserved.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Sub update error: " + (err.error || text));
+    }
+  });
+}
+
+function updateAllSubs() {
+  showMsg("Updating all enabled subscriptions over direct WAN...");
+  req("POST", "/api/sub", { action: "fetch", id: "" }, function (code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      var msg = "Updated all subscriptions (" + res.imported + " nodes).";
+      if (res.warnings && res.warnings.length) {
+        msg += " Warnings: " + res.warnings.join("; ");
+      }
+      showMsg(msg);
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Sub update error: " + (err.error || text));
+    }
+  });
+}
+
+function toggleSub(id) {
+  req("POST", "/api/sub", { action: "toggle", id: id }, function (code, text) {
+    if (code === 200) {
+      refreshStatus();
+    } else {
+      showMsg("Error toggling subscription: " + text);
+    }
+  });
+}
+
+function deleteSub(id) {
+  if (!confirm("Delete this subscription and its imported nodes?")) return;
+  if (document.getElementById("subEditId") && document.getElementById("subEditId").value === id) {
+    resetSubForm();
+  }
+  req("POST", "/api/sub", { action: "delete", id: id }, function (code, text) {
+    if (code === 200) {
+      showMsg("Subscription deleted.");
+      refreshStatus();
+    } else {
+      showMsg("Error deleting subscription: " + text);
+    }
+  });
+}
+
+function pingOne(id) {
+  showMsg("Testing node latency...");
+  req("POST", "/api/ping", { id: id, select_fastest: false }, function () {
+    showMsg("Latency test complete.");
+    refreshStatus();
+  });
+}
+
+function pingAll(selectFastest) {
+  showMsg(selectFastest ? "Testing all & selecting fastest..." : "Testing all nodes...");
+  req("POST", "/api/ping", { id: "", select_fastest: selectFastest }, function () {
+    showMsg(selectFastest ? "Switched to fastest reachable node." : "All node latencies updated.");
+    refreshStatus();
+  });
+}
+
+function importURI() {
+  var uri = document.getElementById("uriInput").value;
+  if (!uri) { return; }
+  req("POST", "/api/nodes", { action: "import", uri: uri }, function (code, text) {
+    if (code === 200) {
+      var res = {};
+      try { res = JSON.parse(text); } catch (e) { }
+      document.getElementById("uriInput").value = "";
+      showMsg((res && res.imported > 1) ? ("Imported " + res.imported + " nodes (first activated).") : "Node imported and activated.");
+      refreshStatus();
+    } else {
+      var err = JSON.parse(text);
+      showMsg("Import error: " + (err.error || text));
+    }
+  });
+}
+
+function nodeAct(action, id) {
+  req("POST", "/api/nodes", { action: action, id: id }, function () { refreshStatus(); });
+}
+
+function loadApps() {
+  req("GET", "/api/apps", null, function (code, text) {
+    if (code !== 200) { return; }
+    var d = JSON.parse(text);
+    cachedApps = d.apps || [];
+    document.getElementById("appModeSel").value = d.app_filter_mode || "bypass";
+    selectedUIDMap = {};
+    var uids = d.selected_uids || [];
+    for (var i = 0; i < uids.length; i++) { selectedUIDMap[uids[i]] = true; }
+    renderApps();
+  });
+}
+
+function renderApps() {
+  var q = document.getElementById("appSearch").value.toLowerCase();
+  var box = document.getElementById("appList");
+  var html = "";
+  for (var i = 0; i < cachedApps.length; i++) {
+    var a = cachedApps[i];
+    if (q && a.package.toLowerCase().indexOf(q) === -1) { continue; }
+    var chk = selectedUIDMap[a.uid] ? " checked" : "";
+    html += '<div class="app-row"><div><b>' + esc(a.package) + '</b> <span class="node-sub">(UID ' + a.uid + ')</span></div>' +
+      '<input type="checkbox"' + chk + ' onchange="toggleUID(' + a.uid + ', this.checked)"></div>';
+  }
+  box.innerHTML = html || '<div class="meta">No matching apps found.</div>';
+}
+
+function toggleUID(uid, checked) {
+  if (checked) { selectedUIDMap[uid] = true; }
+  else { delete selectedUIDMap[uid]; }
+}
+
+function saveApps() {
+  var uids = [];
+  for (var k in selectedUIDMap) {
+    if (selectedUIDMap.hasOwnProperty(k)) { uids.push(parseInt(k, 10)); }
+  }
+  var mode = document.getElementById("appModeSel").value;
+  showMsg("Applying per-app iptables UID rules...");
+  req("POST", "/api/apps", { app_filter_mode: mode, selected_uids: uids }, function (code) {
+    if (code === 200) { showMsg("App split tunneling updated (" + uids.length + " apps)."); }
+  });
+}
+
+function loadConfig() {
+  req("GET", "/api/config", null, function (code, text) {
+    if (code === 200) { document.getElementById("cfgEditor").value = text; }
+  });
+}
+
+function saveConfig() {
+  var raw = document.getElementById("cfgEditor").value;
+  req("POST", "/api/config", { raw_json: raw }, function (code, text) {
+    if (code === 200) { showMsg("Saved config.json and restarted Xray."); refreshStatus(); }
+    else {
+      var err = JSON.parse(text);
+      showMsg(err.error || "Save failed");
+    }
+  });
+}
+
+function resetConfig() {
+  if (!confirm("Are you sure you want to reset Xray base config (config.json) to factory default? Any custom modifications will be lost.")) return;
+  req("POST", "/api/config/reset", {}, function (code, text) {
+    if (code === 200) {
+      showMsg("Config reset to default and restarted Xray.");
+      loadConfig();
+      refreshStatus();
+    } else {
+      showMsg("Reset failed: " + text);
+    }
+  });
+}
+
+function downloadBackup() {
+  window.location.href = "/api/backup?download=1";
+}
+
+function viewBackupJSON() {
+  var wrap = document.getElementById("backupJsonWrap");
+  if (wrap) { wrap.className = ""; }
+  showMsg("Generating backup JSON...");
+  req("GET", "/api/backup", null, function (code, text) {
+    if (code === 200) {
+      var box = document.getElementById("backupJsonBox");
+      if (box) {
+        box.value = text;
+        box.select();
+        try { document.execCommand("copy"); } catch (e) { }
+      }
+      showMsg("Backup JSON loaded (ready to copy or restore).");
+    } else {
+      showMsg("Backup error: " + text);
+    }
+  });
+}
+
+function toggleBackupPaste() {
+  var wrap = document.getElementById("backupJsonWrap");
+  if (!wrap) return;
+  wrap.className = (wrap.className === "hidden") ? "" : "hidden";
+}
+
+function sendRestorePayload(rawText) {
+  if (!confirm("Restore backup? Current nodes, settings, and base config.json will be replaced.")) return;
+  showMsg("Restoring backup...");
+  var xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/restore", true);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  xhr.onreadystatechange = function () {
+    if (xhr.readyState === 4) {
+      if (xhr.status === 200) {
+        var res = {};
+        try { res = JSON.parse(xhr.responseText); } catch (e) { }
+        subInitialized = false;
+        dnsInitialized = false;
+        var fi = document.getElementById("restoreFileInput");
+        if (fi) { fi.value = ""; }
+        showMsg("Backup restored (" + (res.nodes || 0) + " nodes).");
+        loadConfig();
+        refreshStatus();
+      } else {
+        var err = xhr.responseText;
+        try { err = JSON.parse(xhr.responseText).error || xhr.responseText; } catch (e) { }
+        showMsg("Restore failed: " + err);
+      }
+    }
+  };
+  xhr.send(rawText);
+}
+
+function restoreBackup() {
+  var fi = document.getElementById("restoreFileInput");
+  if (fi && fi.files && fi.files.length > 0) {
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      sendRestorePayload(ev.target.result || "");
+    };
+    reader.onerror = function () {
+      showMsg("Failed to read selected backup file.");
+    };
+    reader.readAsText(fi.files[0]);
+    return;
+  }
+  var box = document.getElementById("backupJsonBox");
+  var raw = box ? box.value : "";
+  if (raw && raw.trim()) {
+    sendRestorePayload(raw);
+    return;
+  }
+  showMsg("Choose a backup .json file or paste backup JSON first.");
+}
+
+function loadLogs() {
+  req("GET", "/api/logs", null, function (code, text) {
+    if (code === 200) {
+      var box = document.getElementById("logBox");
+      box.innerHTML = esc(text);
+      box.scrollTop = box.scrollHeight;
+    }
+  });
+}
+
+function clearLogs() {
+  req("DELETE", "/api/logs", null, function () { loadLogs(); });
+}
+
+function downloadLogs() {
+  window.location.href = "/api/logs?download=1";
+}
+
+function showEditModalErr(msg) {
+  var el = document.getElementById("editModalErr");
+  if (!el) return;
+  if (!msg) {
+    el.innerHTML = "";
+    el.className = "alert-warn hidden";
+  } else {
+    el.innerHTML = esc(msg);
+    el.className = "alert-warn";
+  }
+}
+
+function setSelectOrAdd(id, val, fallback) {
+  var sel = document.getElementById(id);
+  if (!sel) return;
+  var v = (val !== undefined && val !== null) ? String(val) : "";
+  if (!v && fallback !== undefined) { v = String(fallback); }
+  var found = false;
+  for (var i = 0; i < sel.options.length; i++) {
+    if (sel.options[i].value === v) { found = true; break; }
+  }
+  if (!found && v) {
+    var opt = document.createElement("option");
+    opt.value = v;
+    opt.text = v;
+    sel.appendChild(opt);
+  }
+  sel.value = v;
+}
+
+function normProtoUI(p) {
+  var s = String(p || "vless").toLowerCase();
+  if (s === "hysteria" || s === "hy2") return "hysteria2";
+  if (s === "ss") return "shadowsocks";
+  if (s === "wg") return "wireguard";
+  return s;
+}
+
+function normNetUI(n) {
+  var s = String(n || "tcp").toLowerCase();
+  if (s === "splithttp") return "xhttp";
+  if (s === "raw") return "tcp";
+  if (s === "websocket") return "ws";
+  return s;
+}
+
+function onEditProtocolChange() {
+  var proto = document.getElementById("editNodeProtocol").value;
+  var isVless = (proto === "vless");
+  var isVmess = (proto === "vmess");
+  var isTrojan = (proto === "trojan");
+  var isSS = (proto === "shadowsocks");
+  var isHy = (proto === "hysteria2");
+  var isWg = (proto === "wireguard");
+
+  document.getElementById("editAuthUUIDRow").className = (isVless || isVmess) ? "" : "hidden";
+  document.getElementById("editAuthVlessRow").className = isVless ? "field-grid" : "field-grid hidden";
+  document.getElementById("editAuthVmessRow").className = isVmess ? "field-grid" : "field-grid hidden";
+  document.getElementById("editAuthSSMethodRow").className = isSS ? "" : "hidden";
+  document.getElementById("editAuthPasswordRow").className = (isTrojan || isSS || isHy) ? "" : "hidden";
+  document.getElementById("editAuthHyRow").className = isHy ? "" : "hidden";
+  document.getElementById("editAuthWgRow").className = isWg ? "" : "hidden";
+  document.getElementById("editPasswordLbl").innerHTML = isHy ? "Auth Password / Secret" : "Password";
+
+  document.getElementById("editSecTransport").className = (isHy || isWg) ? "section-box hidden" : "section-box";
+  document.getElementById("editSecSecurity").className = isWg ? "section-box hidden" : "section-box";
+  document.getElementById("editSecTypeRow").className = (isHy || isWg) ? "hidden" : "";
+  if (isHy) {
+    document.getElementById("editNodeSecurity").value = "tls";
+  }
+  onEditNetworkChange();
+  onEditSecurityChange();
+}
+
+function onEditNetworkChange() {
+  var proto = document.getElementById("editNodeProtocol").value;
+  if (proto === "hysteria2" || proto === "wireguard") return;
+  var net = document.getElementById("editNodeNetwork").value;
+  var tcpHdr = document.getElementById("editNodeTcpHeaderType").value;
+
+  document.getElementById("editTransTcp").className = (net === "tcp") ? "" : "hidden";
+  var showHostPath = (net === "ws" || net === "xhttp" || net === "httpupgrade" || (net === "tcp" && tcpHdr === "http"));
+  document.getElementById("editTransHostPath").className = showHostPath ? "field-grid" : "field-grid hidden";
+  document.getElementById("editTransXhttp").className = (net === "xhttp") ? "" : "hidden";
+  document.getElementById("editTransGrpc").className = (net === "grpc") ? "" : "hidden";
+  document.getElementById("editTransKcp").className = (net === "kcp") ? "field-grid" : "field-grid hidden";
+}
+
+function onEditSecurityChange() {
+  var proto = document.getElementById("editNodeProtocol").value;
+  var sec = (proto === "hysteria2") ? "tls" : document.getElementById("editNodeSecurity").value;
+  var hasSec = (sec === "tls" || sec === "reality");
+  document.getElementById("editSecFields").className = hasSec ? "" : "hidden";
+  document.getElementById("editSecTlsOnly").className = (sec === "tls") ? "" : "hidden";
+  document.getElementById("editSecRealityOnly").className = (sec === "reality") ? "" : "hidden";
+}
+
+function cloneJsonObj(o) {
+  if (!o) return {};
+  try { return JSON.parse(JSON.stringify(o)); } catch (e) { return {}; }
+}
+
+function populateEditModalFromNode(node, isNew) {
+  showEditModalErr("");
+  document.getElementById("editNodeIsNew").value = isNew ? "1" : "0";
+  document.getElementById("editNodeId").value = isNew ? "" : (node.id || "");
+  document.getElementById("editModalTitle").innerHTML = isNew ? "Create Proxy Node" : "Edit Proxy Node";
+  document.getElementById("btnSaveEditNode").innerHTML = isNew ? "Create Node" : "Save Changes";
+  document.getElementById("btnDuplicateNode").className = isNew ? "btn-blue hidden" : "btn-blue";
+
+  var ob = cloneJsonObj(node.outbound);
+  editingBaseOutbound = ob;
+
+  var proto = normProtoUI(node.protocol || ob.protocol || "vless");
+  setSelectOrAdd("editNodeProtocol", proto, "vless");
+  document.getElementById("editNodeName").value = node.name || "";
+  document.getElementById("editNodeAddress").value = node.address || "";
+  document.getElementById("editNodePort").value = node.port || (proto === "shadowsocks" ? 8388 : (proto === "wireguard" ? 51820 : 443));
+  document.getElementById("editNodeURI").value = "";
+  document.getElementById("editNodeExportURI").value = "";
+
+  var stg = ob.settings || {};
+  var vnext0 = (stg.vnext && stg.vnext[0]) ? stg.vnext[0] : null;
+  var user0 = (vnext0 && vnext0.users && vnext0.users[0]) ? vnext0.users[0] : null;
+  var srv0 = (stg.servers && stg.servers[0]) ? stg.servers[0] : null;
+  var peer0 = (stg.peers && stg.peers[0]) ? stg.peers[0] : null;
+
+  if (peer0 && peer0.endpoint) {
+    var ep = String(peer0.endpoint);
+    var colIdx = ep.lastIndexOf(":");
+    if (colIdx > 0) {
+      var epH = ep.substring(0, colIdx).replace(/^\[|\]$/g, "");
+      var epP = parseInt(ep.substring(colIdx + 1), 10);
+      if (!document.getElementById("editNodeAddress").value && epH) {
+        document.getElementById("editNodeAddress").value = epH;
+      }
+      if (!node.port && epP > 0) {
+        document.getElementById("editNodePort").value = epP;
+      }
+    }
+  }
+  if (!document.getElementById("editNodeAddress").value) {
+    document.getElementById("editNodeAddress").value = (vnext0 && vnext0.address) || (srv0 && srv0.address) || (typeof stg.address === "string" ? stg.address : "") || "";
+  }
+  if (!node.port) {
+    var p = (vnext0 && vnext0.port) || (srv0 && srv0.port) || stg.port;
+    if (p) document.getElementById("editNodePort").value = p;
+  }
+
+  document.getElementById("editNodeWgSecretKey").value = stg.secretKey || "";
+  document.getElementById("editNodeWgPublicKey").value = (peer0 && peer0.publicKey) || "";
+  document.getElementById("editNodeWgPSK").value = (peer0 && peer0.preSharedKey) || "";
+  document.getElementById("editNodeWgAddress").value = (stg.address && stg.address.join) ? stg.address.join(", ") : "";
+  document.getElementById("editNodeWgAllowedIPs").value = (peer0 && peer0.allowedIPs && peer0.allowedIPs.join) ? peer0.allowedIPs.join(", ") : "";
+  var wgResVal = "";
+  if (stg.reserved && stg.reserved.join) { wgResVal = stg.reserved.join(","); }
+  else if (typeof stg.reserved === "string") { wgResVal = stg.reserved; }
+  document.getElementById("editNodeWgReserved").value = wgResVal;
+  document.getElementById("editNodeWgMTU").value = stg.mtu || "";
+  document.getElementById("editNodeWgKeepAlive").value = (peer0 && peer0.keepAlive) || "";
+  document.getElementById("editNodeWgNoKernelTun").checked = (stg.noKernelTun !== false);
+
+  document.getElementById("editNodeUUID").value = (user0 && user0.id) || stg.id || "";
+  setSelectOrAdd("editNodeFlow", (user0 && user0.flow) || stg.flow || "", "");
+  document.getElementById("editNodeVlessEncryption").value = (user0 && user0.encryption) || stg.encryption || "none";
+  document.getElementById("editNodeAlterId").value = (user0 && typeof user0.alterId === "number") ? user0.alterId : 0;
+  setSelectOrAdd("editNodeVmessSecurity", (user0 && user0.security) || "auto", "auto");
+  setSelectOrAdd("editNodeSSMethod", (srv0 && srv0.method) || "aes-256-gcm", "aes-256-gcm");
+
+  var ss = ob.streamSettings || {};
+  var hySet = ss.hysteriaSettings || {};
+  document.getElementById("editNodePassword").value = (proto === "hysteria2") ? (hySet.auth || "") : ((srv0 && srv0.password) || "");
+  document.getElementById("editNodeHyUp").value = hySet.up || "";
+  document.getElementById("editNodeHyDown").value = hySet.down || "";
+
+  var obfsType = "";
+  var obfsPass = "";
+  if (ss.finalmask && ss.finalmask.udp && ss.finalmask.udp[0]) {
+    obfsType = ss.finalmask.udp[0].type || "";
+    if (ss.finalmask.udp[0].settings) obfsPass = ss.finalmask.udp[0].settings.password || "";
+  }
+  setSelectOrAdd("editNodeHyObfsType", obfsType, "");
+  document.getElementById("editNodeHyObfsPass").value = obfsPass;
+
+  var netType = normNetUI(ss.network || "tcp");
+  if (proto === "hysteria2") netType = "tcp";
+  setSelectOrAdd("editNodeNetwork", netType, "tcp");
+
+  var host = "";
+  var path = "/";
+  var tcpHdr = "none";
+  if (netType === "tcp") {
+    if (ss.tcpSettings && ss.tcpSettings.header && ss.tcpSettings.header.type === "http") {
+      tcpHdr = "http";
+      var reqObj = ss.tcpSettings.header.request || {};
+      if (reqObj.path && reqObj.path.length) path = reqObj.path[0];
+      if (reqObj.headers && reqObj.headers.Host && reqObj.headers.Host.length) host = reqObj.headers.Host[0];
+    }
+  } else if (netType === "ws") {
+    var ws = ss.wsSettings || {};
+    path = ws.path || "/";
+    host = ws.host || (ws.headers && ws.headers.Host) || "";
+  } else if (netType === "xhttp") {
+    var xh = ss.xhttpSettings || ss.splithttpSettings || {};
+    path = xh.path || "/";
+    host = xh.host || "";
+    setSelectOrAdd("editNodeXhttpMode", xh.mode || "", "");
+  } else if (netType === "httpupgrade") {
+    var hu = ss.httpupgradeSettings || {};
+    path = hu.path || "/";
+    host = hu.host || "";
+  } else if (netType === "grpc") {
+    var gs = ss.grpcSettings || {};
+    document.getElementById("editNodeGrpcService").value = gs.serviceName || "";
+    document.getElementById("editNodeGrpcAuthority").value = gs.authority || "";
+    document.getElementById("editNodeGrpcMulti").checked = !!gs.multiMode;
+  } else if (netType === "kcp") {
+    var ks = ss.kcpSettings || {};
+    setSelectOrAdd("editNodeKcpHeader", (ks.header && ks.header.type) || "none", "none");
+    document.getElementById("editNodeKcpSeed").value = ks.seed || "";
+  }
+  setSelectOrAdd("editNodeTcpHeaderType", tcpHdr, "none");
+  document.getElementById("editNodeHost").value = host;
+  document.getElementById("editNodePath").value = path;
+
+  var sec = (ss.security || "none").toLowerCase();
+  if (proto === "hysteria2") sec = "tls";
+  if (sec !== "tls" && sec !== "reality") sec = "none";
+  setSelectOrAdd("editNodeSecurity", sec, "none");
+
+  var sni = "";
+  var fp = "";
+  var alpn = "";
+  var allowInsec = false;
+  var pin = "";
+  var pbk = "";
+  var sid = "";
+  var spx = "";
+
+  if (sec === "tls") {
+    var ts = ss.tlsSettings || {};
+    sni = ts.serverName || "";
+    fp = ts.fingerprint || "";
+    if (ts.alpn && ts.alpn.length) alpn = ts.alpn.join(",");
+    allowInsec = !!ts.allowInsecure;
+    pin = ts.pinnedPeerCertificateSha256 || "";
+  } else if (sec === "reality") {
+    var rs = ss.realitySettings || {};
+    sni = rs.serverName || "";
+    fp = rs.fingerprint || "chrome";
+    pbk = rs.publicKey || "";
+    sid = rs.shortId || "";
+    spx = rs.spiderX || "";
+  }
+
+  document.getElementById("editNodeSNI").value = sni;
+  setSelectOrAdd("editNodeFP", fp, "");
+  document.getElementById("editNodeALPN").value = alpn;
+  document.getElementById("editNodeAllowInsecure").checked = allowInsec;
+  document.getElementById("editNodePinnedSha256").value = pin;
+  document.getElementById("editNodeRealityPBK").value = pbk;
+  document.getElementById("editNodeRealitySID").value = sid;
+  document.getElementById("editNodeRealitySPX").value = spx;
+  var sockopt = ss.sockopt || {};
+  setSelectOrAdd("editNodeDomainStrategy", sockopt.domainStrategy || "", "");
+
+  document.getElementById("editNodeRawJSON").value = JSON.stringify(ob, null, 2);
+  onEditProtocolChange();
+}
+
+function collectEditFormPayload(actionName, targetId) {
+  return {
+    action: actionName,
+    full_edit: true,
+    id: targetId || "",
+    name: document.getElementById("editNodeName").value,
+    protocol: document.getElementById("editNodeProtocol").value,
+    address: document.getElementById("editNodeAddress").value,
+    port: parseInt(document.getElementById("editNodePort").value, 10) || 0,
+    uuid: document.getElementById("editNodeUUID").value,
+    flow: document.getElementById("editNodeFlow").value,
+    encryption: document.getElementById("editNodeVlessEncryption").value,
+    alter_id: parseInt(document.getElementById("editNodeAlterId").value, 10) || 0,
+    vmess_security: document.getElementById("editNodeVmessSecurity").value,
+    password: document.getElementById("editNodePassword").value,
+    ss_method: document.getElementById("editNodeSSMethod").value,
+    network: document.getElementById("editNodeNetwork").value,
+    tcp_header_type: document.getElementById("editNodeTcpHeaderType").value,
+    host: document.getElementById("editNodeHost").value,
+    path: document.getElementById("editNodePath").value,
+    xhttp_mode: document.getElementById("editNodeXhttpMode").value,
+    service_name: document.getElementById("editNodeGrpcService").value,
+    grpc_authority: document.getElementById("editNodeGrpcAuthority").value,
+    grpc_multi_mode: document.getElementById("editNodeGrpcMulti").checked,
+    kcp_header_type: document.getElementById("editNodeKcpHeader").value,
+    kcp_seed: document.getElementById("editNodeKcpSeed").value,
+    security: document.getElementById("editNodeSecurity").value,
+    sni: document.getElementById("editNodeSNI").value,
+    fp: document.getElementById("editNodeFP").value,
+    alpn: document.getElementById("editNodeALPN").value,
+    allow_insecure: document.getElementById("editNodeAllowInsecure").checked,
+    pinned_sha256: document.getElementById("editNodePinnedSha256").value,
+    pbk: document.getElementById("editNodeRealityPBK").value,
+    sid: document.getElementById("editNodeRealitySID").value,
+    spx: document.getElementById("editNodeRealitySPX").value,
+    hy_up: document.getElementById("editNodeHyUp").value,
+    hy_down: document.getElementById("editNodeHyDown").value,
+    obfs_type: document.getElementById("editNodeHyObfsType").value,
+    obfs_password: document.getElementById("editNodeHyObfsPass").value,
+    wg_secret_key: document.getElementById("editNodeWgSecretKey").value.trim(),
+    wg_public_key: document.getElementById("editNodeWgPublicKey").value.trim(),
+    wg_pre_shared_key: document.getElementById("editNodeWgPSK").value.trim(),
+    wg_local_address: document.getElementById("editNodeWgAddress").value.trim(),
+    wg_allowed_ips: document.getElementById("editNodeWgAllowedIPs").value.trim(),
+    wg_reserved: document.getElementById("editNodeWgReserved").value.trim(),
+    wg_mtu: parseInt(document.getElementById("editNodeWgMTU").value, 10) || 0,
+    wg_keep_alive: parseInt(document.getElementById("editNodeWgKeepAlive").value, 10) || 0,
+    wg_no_kernel_tun: document.getElementById("editNodeWgNoKernelTun").checked,
+    sockopt_domain_strategy: document.getElementById("editNodeDomainStrategy").value
+  };
+}
+
+function parseSplitListJS(raw) {
+  var arr = String(raw || "").split(",");
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var s = arr[i].trim();
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+function syncVisualToRawJSON() {
+  var p = collectEditFormPayload("edit", "");
+  var ob = cloneJsonObj(editingBaseOutbound);
+  ob.tag = "proxy";
+  ob.protocol = (p.protocol === "hysteria2") ? "hysteria" : p.protocol;
+  if (!ob.settings) ob.settings = {};
+  if (p.protocol === "vless") {
+    var u = { id: p.uuid, encryption: p.encryption || "none" };
+    if (p.flow) u.flow = p.flow;
+    ob.settings = { vnext: [{ address: p.address, port: p.port, users: [u] }] };
+  } else if (p.protocol === "vmess") {
+    ob.settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, alterId: p.alter_id, security: p.vmess_security || "auto" }] }] };
+  } else if (p.protocol === "trojan") {
+    ob.settings = { servers: [{ address: p.address, port: p.port, password: p.password }] };
+  } else if (p.protocol === "shadowsocks") {
+    ob.settings = { servers: [{ address: p.address, port: p.port, method: p.ss_method || "aes-256-gcm", password: p.password }] };
+  } else if (p.protocol === "hysteria2") {
+    ob.settings = { version: 2, address: p.address, port: p.port };
+  } else if (p.protocol === "wireguard") {
+    var epHost = (p.address && p.address.indexOf(":") !== -1 && p.address.charAt(0) !== "[") ? ("[" + p.address + "]") : p.address;
+    var wgPeer = { endpoint: epHost + ":" + p.port, publicKey: p.wg_public_key };
+    if (p.wg_pre_shared_key) wgPeer.preSharedKey = p.wg_pre_shared_key;
+    var wgAllowed = parseSplitListJS(p.wg_allowed_ips);
+    if (wgAllowed.length) wgPeer.allowedIPs = wgAllowed;
+    if (p.wg_keep_alive > 0) wgPeer.keepAlive = p.wg_keep_alive;
+    var wgSet = { secretKey: p.wg_secret_key, noKernelTun: !!p.wg_no_kernel_tun, peers: [wgPeer] };
+    var wgAddrs = parseSplitListJS(p.wg_local_address);
+    if (wgAddrs.length) wgSet.address = wgAddrs;
+    if (p.wg_mtu > 0) wgSet.mtu = p.wg_mtu;
+    if (p.wg_reserved) {
+      var resParts = parseSplitListJS(p.wg_reserved);
+      if (resParts.length === 3) {
+        wgSet.reserved = [parseInt(resParts[0], 10) || 0, parseInt(resParts[1], 10) || 0, parseInt(resParts[2], 10) || 0];
+      } else if (/^[0-9a-fA-F]{6}$/.test(p.wg_reserved)) {
+        wgSet.reserved = [
+          parseInt(p.wg_reserved.substring(0, 2), 16),
+          parseInt(p.wg_reserved.substring(2, 4), 16),
+          parseInt(p.wg_reserved.substring(4, 6), 16)
+        ];
+      }
+    }
+    ob.settings = wgSet;
+  }
+  var origSS = ob.streamSettings || {};
+  var ss = {};
+  if (origSS.sockopt) ss.sockopt = origSS.sockopt;
+  if (p.protocol === "wireguard") {
+    if (ss.sockopt) { ob.streamSettings = ss; } else { delete ob.streamSettings; }
+  } else if (p.protocol === "hysteria2") {
+    ss.network = "hysteria";
+    ss.security = "tls";
+    var alpnRaw = p.alpn ? p.alpn.split(",") : ["h3"];
+    var alpnArr = [];
+    for (var i = 0; i < alpnRaw.length; i++) {
+      var trimmedAlpn = alpnRaw[i].trim();
+      if (trimmedAlpn) alpnArr.push(trimmedAlpn);
+    }
+    if (!alpnArr.length) alpnArr = ["h3"];
+    ss.tlsSettings = { serverName: p.sni || p.address, alpn: alpnArr, allowInsecure: !!p.allow_insecure, fingerprint: p.fp || "chrome" };
+    if (p.pinned_sha256) ss.tlsSettings.pinnedPeerCertificateSha256 = p.pinned_sha256;
+    ss.hysteriaSettings = { version: 2, auth: p.password, udpIdleTimeout: 60 };
+    if (p.hy_up) ss.hysteriaSettings.up = p.hy_up;
+    if (p.hy_down) ss.hysteriaSettings.down = p.hy_down;
+    if (p.obfs_type && p.obfs_password) {
+      var mObj = [{ type: p.obfs_type, settings: { password: p.obfs_password } }];
+      ss.finalmask = { udp: mObj };
+      ss.udpmasks = mObj;
+    }
+    ob.streamSettings = ss;
+  } else if (!(p.protocol === "shadowsocks" && p.network === "tcp" && p.security === "none" && p.tcp_header_type !== "http")) {
+    ss.network = p.network || "tcp";
+    if (ss.network === "tcp" && p.tcp_header_type === "http") {
+      var reqHdr = { version: "1.1", method: "GET", path: [p.path || "/"] };
+      if (p.host) reqHdr.headers = { Host: [p.host] };
+      ss.tcpSettings = { header: { type: "http", request: reqHdr } };
+    } else if (p.network === "ws") {
+      ss.wsSettings = { path: p.path || "/" };
+      if (p.host) { ss.wsSettings.host = p.host; ss.wsSettings.headers = { Host: p.host }; }
+    } else if (p.network === "xhttp") {
+      ss.xhttpSettings = (origSS.xhttpSettings && typeof origSS.xhttpSettings === "object") ? cloneJsonObj(origSS.xhttpSettings) : {};
+      ss.xhttpSettings.path = p.path || "/";
+      if (p.host) { ss.xhttpSettings.host = p.host; } else { delete ss.xhttpSettings.host; }
+      if (p.xhttp_mode) { ss.xhttpSettings.mode = p.xhttp_mode; } else { delete ss.xhttpSettings.mode; }
+    } else if (p.network === "httpupgrade") {
+      ss.httpupgradeSettings = { path: p.path || "/" };
+      if (p.host) ss.httpupgradeSettings.host = p.host;
+    } else if (p.network === "grpc") {
+      ss.grpcSettings = { serviceName: p.service_name || "" };
+      if (p.grpc_multi_mode) ss.grpcSettings.multiMode = true;
+      if (p.grpc_authority) ss.grpcSettings.authority = p.grpc_authority;
+    } else if (p.network === "kcp") {
+      ss.kcpSettings = {};
+      if (p.kcp_header_type && p.kcp_header_type !== "none") ss.kcpSettings.header = { type: p.kcp_header_type };
+      if (p.kcp_seed) ss.kcpSettings.seed = p.kcp_seed;
+    }
+    if (p.security === "tls") {
+      ss.security = "tls";
+      ss.tlsSettings = {};
+      if (p.sni) ss.tlsSettings.serverName = p.sni;
+      if (p.fp) ss.tlsSettings.fingerprint = p.fp;
+      if (p.alpn) {
+        var alRaw = p.alpn.split(",");
+        var al = [];
+        for (var j = 0; j < alRaw.length; j++) {
+          var tAl = alRaw[j].trim();
+          if (tAl) al.push(tAl);
+        }
+        if (al.length) ss.tlsSettings.alpn = al;
+      }
+      if (p.allow_insecure) ss.tlsSettings.allowInsecure = true;
+      if (p.pinned_sha256) ss.tlsSettings.pinnedPeerCertificateSha256 = p.pinned_sha256;
+    } else if (p.security === "reality") {
+      ss.security = "reality";
+      ss.realitySettings = { serverName: p.sni, fingerprint: p.fp || "chrome", publicKey: p.pbk, shortId: p.sid, spiderX: p.spx };
+    }
+    ob.streamSettings = ss;
+  } else {
+    delete ob.streamSettings;
+  }
+  var dsSock = p.sockopt_domain_strategy || "";
+  if (dsSock) {
+    if (!ob.streamSettings || typeof ob.streamSettings !== "object") ob.streamSettings = {};
+    if (!ob.streamSettings.sockopt || typeof ob.streamSettings.sockopt !== "object") ob.streamSettings.sockopt = {};
+    ob.streamSettings.sockopt.domainStrategy = dsSock;
+  } else if (ob.streamSettings && ob.streamSettings.sockopt) {
+    delete ob.streamSettings.sockopt.domainStrategy;
+    var hasSockKeys = false;
+    for (var sk in ob.streamSettings.sockopt) {
+      if (ob.streamSettings.sockopt.hasOwnProperty(sk)) { hasSockKeys = true; break; }
+    }
+    if (!hasSockKeys) delete ob.streamSettings.sockopt;
+    var hasSSKeys = false;
+    for (var ssk in ob.streamSettings) {
+      if (ob.streamSettings.hasOwnProperty(ssk)) { hasSSKeys = true; break; }
+    }
+    if (!hasSSKeys) delete ob.streamSettings;
+  }
+  document.getElementById("editNodeRawJSON").value = JSON.stringify(ob, null, 2);
+}
+
+function setEditTab(tab) {
+  showEditModalErr("");
+  if (currentEditTab === "visual" && tab === "json") {
+    syncVisualToRawJSON();
+  } else if (currentEditTab === "json" && tab === "visual") {
+    try {
+      var parsedOb = JSON.parse(document.getElementById("editNodeRawJSON").value);
+      var tmpNode = {
+        id: document.getElementById("editNodeId").value,
+        name: document.getElementById("editNodeName").value,
+        protocol: normProtoUI(parsedOb.protocol),
+        outbound: parsedOb
+      };
+      populateEditModalFromNode(tmpNode, document.getElementById("editNodeIsNew").value === "1");
+    } catch (e) {
+      showEditModalErr("Invalid Raw Outbound JSON: " + e.message);
+      return;
+    }
+  }
+  currentEditTab = tab;
+  var names = ["visual", "json", "uri"];
+  for (var i = 0; i < names.length; i++) {
+    var k = names[i];
+    var tEl = document.getElementById("editTab-" + k);
+    if (tEl) tEl.className = (k === tab) ? "sub-tab active" : "sub-tab";
+  }
+  document.getElementById("editPaneVisual").className = (tab === "visual") ? "" : "hidden";
+  document.getElementById("editPaneJson").className = (tab === "json") ? "" : "hidden";
+  document.getElementById("editPaneUri").className = (tab === "uri") ? "" : "hidden";
+}
+
+function formatEditRawJSON() {
+  showEditModalErr("");
+  try {
+    var obj = JSON.parse(document.getElementById("editNodeRawJSON").value);
+    document.getElementById("editNodeRawJSON").value = JSON.stringify(obj, null, 2);
+  } catch (e) {
+    showEditModalErr("Invalid JSON: " + e.message);
+  }
+}
+
+function loadEditURIIntoForm() {
+  var uri = document.getElementById("editNodeURI").value;
+  if (!uri || !uri.trim()) {
+    showEditModalErr("Paste a share URI first.");
+    return;
+  }
+  showEditModalErr("");
+  req("POST", "/api/nodes", { action: "parse_uri", uri: uri }, function (code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      var parsed = res.node;
+      var curId = document.getElementById("editNodeId").value;
+      var isNew = (document.getElementById("editNodeIsNew").value === "1");
+      parsed.id = curId;
+      populateEditModalFromNode(parsed, isNew);
+      setEditTab("visual");
+      showMsg("URI loaded into editor.");
+    } else {
+      var err = text;
+      try { err = JSON.parse(text).error || text; } catch (e) { }
+      showEditModalErr("URI parse error: " + err);
+    }
+  });
+}
+
+function generateExportURI() {
+  showEditModalErr("");
+  var id = document.getElementById("editNodeId").value;
+  var payload = { action: "export_uri", id: id };
+  if (currentEditTab === "json") {
+    try {
+      payload.outbound = JSON.parse(document.getElementById("editNodeRawJSON").value);
+      payload.name = document.getElementById("editNodeName").value;
+      payload.protocol = document.getElementById("editNodeProtocol").value;
+      delete payload.id;
+    } catch (e) {
+      showEditModalErr("Invalid JSON: " + e.message);
+      return;
+    }
+  } else if (!id) {
+    syncVisualToRawJSON();
+    try {
+      payload.outbound = JSON.parse(document.getElementById("editNodeRawJSON").value);
+      payload.name = document.getElementById("editNodeName").value;
+      payload.protocol = document.getElementById("editNodeProtocol").value;
+    } catch (e) { }
+  }
+  req("POST", "/api/nodes", payload, function (code, text) {
+    if (code === 200) {
+      var res = JSON.parse(text);
+      document.getElementById("editNodeExportURI").value = res.uri || "";
+    } else {
+      var err = text;
+      try { err = JSON.parse(text).error || text; } catch (e) { }
+      showEditModalErr("Export URI error: " + err);
+    }
+  });
+}
+
+function copyExportURI() {
+  var inp = document.getElementById("editNodeExportURI");
+  if (!inp || !inp.value) {
+    generateExportURI();
+    return;
+  }
+  inp.select();
+  try { document.execCommand("copy"); showMsg("Share URI copied."); } catch (e) { }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(inp.value);
+    showMsg("Share URI copied.");
+  }
+}
+
+function openCreateNode() {
+  var blank = {
+    id: "",
+    name: "",
+    protocol: "vless",
+    address: "",
+    port: 443,
+    outbound: {
+      tag: "proxy",
+      protocol: "vless",
+      settings: { vnext: [{ address: "", port: 443, users: [{ id: "", encryption: "none" }] }] },
+      streamSettings: { network: "tcp" }
+    }
+  };
+  currentEditTab = "visual";
+  populateEditModalFromNode(blank, true);
+  setEditTab("visual");
+  var m = document.getElementById("nodeEditModal");
+  m.className = "modal-bg";
+  m.style.display = "flex";
+}
+
+function openEditNode(id) {
+  var node = null;
+  for (var i = 0; i < cachedNodes.length; i++) {
+    if (cachedNodes[i].id === id) { node = cachedNodes[i]; break; }
+  }
+  if (!node) return;
+  currentEditTab = "visual";
+  populateEditModalFromNode(node, false);
+  setEditTab("visual");
+  var m = document.getElementById("nodeEditModal");
+  m.className = "modal-bg";
+  m.style.display = "flex";
+}
+
+function closeEditNode() {
+  var m = document.getElementById("nodeEditModal");
+  m.className = "modal-bg hidden";
+  m.style.display = "none";
+}
+
+function saveEditNode() {
+  showEditModalErr("");
+  var id = document.getElementById("editNodeId").value;
+  var isNew = (document.getElementById("editNodeIsNew").value === "1");
+  var uri = document.getElementById("editNodeURI").value;
+  var name = document.getElementById("editNodeName").value;
+  var actionName = isNew ? "create" : "edit";
+  var body;
+
+  if (uri && uri.trim()) {
+    body = { action: actionName, id: id, name: name, uri: uri.trim() };
+  } else if (currentEditTab === "json") {
+    var parsedOb;
+    try {
+      parsedOb = JSON.parse(document.getElementById("editNodeRawJSON").value);
+    } catch (e) {
+      showEditModalErr("Invalid Raw Outbound JSON: " + e.message);
+      return;
+    }
+    body = { action: actionName, id: id, name: name, outbound: parsedOb };
+  } else {
+    body = collectEditFormPayload(actionName, id);
+  }
+
+  showMsg(isNew ? "Creating node..." : "Saving node changes...");
+  req("POST", "/api/nodes", body, function (code, text) {
+    if (code === 200) {
+      closeEditNode();
+      showMsg(isNew ? "Node created successfully." : "Node updated successfully.");
+      refreshStatus();
+    } else {
+      var err = text;
+      try { err = JSON.parse(text).error || text; } catch (e) { }
+      showEditModalErr(err);
+      showMsg("Error: " + err);
+    }
+  });
+}
+
+function duplicateEditNode() {
+  showEditModalErr("");
+  var name = document.getElementById("editNodeName").value || "Node";
+  var body;
+  if (currentEditTab === "json") {
+    try {
+      body = { action: "create", name: name + " (Copy)", outbound: JSON.parse(document.getElementById("editNodeRawJSON").value) };
+    } catch (e) {
+      showEditModalErr("Invalid Raw Outbound JSON: " + e.message);
+      return;
+    }
+  } else {
+    body = collectEditFormPayload("create", "");
+    body.name = name + " (Copy)";
+  }
+  req("POST", "/api/nodes", body, function (code, text) {
+    if (code === 200) {
+      closeEditNode();
+      showMsg("Duplicated node created.");
+      refreshStatus();
+    } else {
+      var err = text;
+      try { err = JSON.parse(text).error || text; } catch (e) { }
+      showEditModalErr(err);
+    }
+  });
+}
+
+function resetTrafficCounters() {
+  req("POST", "/api/traffic", { action: "reset" }, function (code) {
+    if (code === 200) {
+      showMsg("Traffic session counters reset.");
+      refreshStatus();
+    }
+  });
+}
+
+var pollTimer = null;
+function schedulePoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  var statusVisible = document.getElementById("p-status") && document.getElementById("p-status").className === "card";
+  var delay = document.hidden ? 30000 : (statusVisible ? 2000 : 4000);
+  pollTimer = setTimeout(function () {
+    refreshStatus();
+    if (document.getElementById("p-logs").className === "card") { loadLogs(); }
+    schedulePoll();
+  }, delay);
+}
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) {
+    refreshStatus();
+    if (document.getElementById("p-logs").className === "card") { loadLogs(); }
+  }
+  schedulePoll();
+});
+window.addEventListener("keydown", function (e) {
+  if (e.key === "Escape") { closeEditNode(); }
+});
+
+refreshStatus();
+schedulePoll();

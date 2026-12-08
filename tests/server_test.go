@@ -1,0 +1,747 @@
+package tests
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"passwall-droid/internal/app"
+	"passwall-droid/internal/domain"
+	"passwall-droid/internal/protocol"
+	"passwall-droid/web"
+)
+
+func TestApiStatusIncludesVersions(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	propContent := "id=passwall-android\nversion=v1.2.3\nversionCode=123\n"
+	_ = os.WriteFile(filepath.Join(app.BaseDir, "module.prop"), []byte(propContent), 0644)
+
+	mux := app.BuildWebMux()
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", rr.Code)
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal status response failed: %v", err)
+	}
+	if res["module_version"] != "v1.2.3" {
+		t.Errorf("expected module_version v1.2.3, got %v", res["module_version"])
+	}
+	if _, ok := res["xray_version"]; !ok {
+		t.Error("expected xray_version field in status response")
+	}
+}
+
+func TestApiLocalhostProxyAndConnectivityEndpoints(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	recStatus := httptest.NewRecorder()
+	mux.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	var statusRes map[string]interface{}
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &statusRes); err != nil {
+		t.Fatalf("failed to decode status response: %v", err)
+	}
+	if statusRes["localhost_proxy"] != true {
+		t.Errorf("expected localhost_proxy true, got %v", statusRes["localhost_proxy"])
+	}
+
+	recToggle := httptest.NewRecorder()
+	mux.ServeHTTP(recToggle, httptest.NewRequest(http.MethodPost, "/api/localhost_proxy", bytes.NewBufferString(`{"localhost_proxy":false}`)))
+	if recToggle.Code != http.StatusOK {
+		t.Errorf("expected status 200, got %d", recToggle.Code)
+	}
+	if st := app.LoadState(); st.LocalhostProxy {
+		t.Errorf("expected state LocalhostProxy to be false, got true")
+	}
+
+	recConn := httptest.NewRecorder()
+	mux.ServeHTTP(recConn, httptest.NewRequest(http.MethodGet, "/api/connectivity", nil))
+	var connRes domain.ConnectivityStatus
+	_ = json.Unmarshal(recConn.Body.Bytes(), &connRes)
+	if connRes.Google.Reachable || connRes.Github.Reachable {
+		t.Errorf("expected connectivity to be false when engine stopped, got %v", connRes)
+	}
+	if connRes.Google.Status != "Proxy stopped" {
+		t.Errorf("expected status 'Proxy stopped', got %q", connRes.Google.Status)
+	}
+}
+
+func TestApiModeSwitchAndAutoRestart(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	_ = app.SaveState(domain.PanelState{ProxyMode: "rule", Nodes: []domain.NodeProfile{}})
+
+	mux := app.BuildWebMux()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/mode", bytes.NewBufferString(`{"proxy_mode":"global"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if saved := app.LoadState(); saved.ProxyMode != "global" {
+		t.Errorf("expected mode global, got %s", saved.ProxyMode)
+	}
+}
+
+func TestButtonAndBadgeCSSStyles(t *testing.T) {
+	compacted := compactCSSForTest(web.DashboardCSS)
+	if !strings.Contains(compacted, "display:inline-flex;align-items:center;justify-content:center") {
+		t.Errorf("expected inline-flex vertical centering styles in web.DashboardCSS")
+	}
+	if !strings.Contains(web.DashboardCSS, ".badge-ver") {
+		t.Errorf("expected .badge-ver in web.DashboardCSS")
+	}
+}
+
+func TestWebListenAddrIsAllInterfaces(t *testing.T) {
+	if app.WebListenAddr != "0.0.0.0:9090" {
+		t.Errorf("expected WebListenAddr to be 0.0.0.0:9090, got %q", app.WebListenAddr)
+	}
+}
+
+func TestCSSVerticalCenteringStyles(t *testing.T) {
+	compacted := compactCSSForTest(web.DashboardCSS)
+	if !strings.Contains(compacted, "line-height:1;") {
+		t.Errorf("expected line-height: 1 in web.DashboardCSS")
+	}
+	if !strings.Contains(compacted, "appearance:none;-webkit-appearance:none;") {
+		t.Errorf("expected appearance: none and -webkit-appearance: none in web.DashboardCSS")
+	}
+	if !strings.Contains(web.DashboardCSS, ".btn-sm") {
+		t.Errorf("expected .btn-sm class in web.DashboardCSS")
+	}
+}
+
+func TestApiConfigReset(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	_ = os.WriteFile(app.BaseConfig, []byte(`{"corrupted":true}`), 0644)
+	_ = app.SaveState(domain.PanelState{ActiveNode: "old-node"})
+
+	mux := app.BuildWebMux()
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{"action":"reset"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/config action:reset, got %d", rec.Code)
+	}
+	data, _ := os.ReadFile(app.BaseConfig)
+	var cfg map[string]interface{}
+	if err := json.Unmarshal(data, &cfg); err != nil || cfg["inbounds"] == nil {
+		t.Fatalf("BaseConfig was not reset properly: %s", string(data))
+	}
+
+	_ = os.WriteFile(app.BaseConfig, []byte(`{"custom":123}`), 0644)
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/config/reset", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/config/reset, got %d", rec2.Code)
+	}
+	data2, _ := os.ReadFile(app.BaseConfig)
+	if strings.Contains(string(data2), `"custom"`) {
+		t.Errorf("expected config to be reset, but still contains custom")
+	}
+}
+
+func TestWebUIConfigResetButton(t *testing.T) {
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{`onclick="resetConfig()"`})
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{`function resetConfig()`, `/api/config/reset`})
+}
+
+func TestWebUIGeoTabExists(t *testing.T) {
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`id="t-geo" onclick="showTab('geo')">Geo Rules</div>`,
+		`id="p-geo" class="card hidden"`,
+		`id="geoBypassIranChk"`,
+		`id="geoBypassCNChk"`,
+		`id="geoBlockAdsChk"`,
+		`id="geoDirectDomains"`,
+		`id="geoDirectIPs"`,
+		`id="geoProxyDomains"`,
+		`id="geoProxyIPs"`,
+		`id="geoBlockDomains"`,
+		`id="geoBlockIPs"`,
+		`id="btnUpdateGeo"`,
+		`id="btnSaveGeoSource"`,
+		`id="geoSourceSel"`,
+		`id="geoSourceBadge"`,
+		`id="geoPreset-chocolate4u"`,
+		`id="geoPreset-fdeghy"`,
+		`id="geoPreset-loyalsoldier"`,
+		`FDeghy/Iran-v2ray-rules`,
+		`Chocolate4U/Iran-v2ray-rules`,
+		`id="geoIpUrlInput"`,
+		`id="geoSiteUrlInput"`,
+	})
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
+		`function loadGeo()`,
+		`function saveGeo()`,
+		`function saveGeoSource()`,
+		`function updateGeoDatabases()`,
+		`function onGeoSourceSelect(`,
+		`function syncGeoSourceSelection()`,
+		`function setGeoPreset(`,
+		`/api/geo`,
+		`/api/geo/update`,
+		`name === "geo"`,
+	})
+}
+
+func TestApiGeoGetAndPost(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	rrGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrGet, httptest.NewRequest(http.MethodGet, "/api/geo", nil))
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rrGet.Code)
+	}
+	var getRes map[string]interface{}
+	_ = json.NewDecoder(rrGet.Body).Decode(&getRes)
+	if getRes["bypass_iran"] != true || getRes["bypass_cn"] != true || getRes["block_ads"] != true {
+		t.Errorf("expected default booleans to be true, got %v", getRes)
+	}
+
+	bFalse := false
+	postBody := map[string]interface{}{
+		"bypass_iran":    true,
+		"bypass_cn":      bFalse,
+		"block_ads":      bFalse,
+		"direct_domains": []string{"custom-direct.com", "geosite:category-tech-ir"},
+		"direct_ips":     []string{"192.168.10.0/24", "geoip:ir"},
+		"proxy_domains":  []string{"geosite:google", "blocked-service.com"},
+		"proxy_ips":      []string{"geoip:telegram", "91.108.4.0/22"},
+		"block_domains":  []string{"tracker.test", "ads.example.com"},
+		"block_ips":      []string{"198.51.100.44"},
+		"geoip_url":      "https://example.com/geoip.dat",
+		"geosite_url":    "https://example.com/geosite.dat",
+	}
+	bodyBytes, _ := json.Marshal(postBody)
+	rrPost := httptest.NewRecorder()
+	mux.ServeHTTP(rrPost, httptest.NewRequest(http.MethodPost, "/api/geo", bytes.NewReader(bodyBytes)))
+	if rrPost.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on POST, got %d", rrPost.Code)
+	}
+
+	stUpdated := app.LoadState()
+	if !stUpdated.Geo.IsBypassIran() || stUpdated.Geo.IsBypassCN() || stUpdated.Geo.IsBlockAds() {
+		t.Errorf("unexpected boolean flags: %+v", stUpdated.Geo)
+	}
+	if len(stUpdated.Geo.DirectDomains) != 2 || stUpdated.Geo.DirectDomains[0] != "custom-direct.com" {
+		t.Errorf("unexpected DirectDomains: %v", stUpdated.Geo.DirectDomains)
+	}
+	if len(stUpdated.Geo.ProxyDomains) != 2 || stUpdated.Geo.ProxyDomains[0] != "geosite:google" {
+		t.Errorf("unexpected ProxyDomains: %v", stUpdated.Geo.ProxyDomains)
+	}
+	if len(stUpdated.Geo.BlockDomains) != 2 || stUpdated.Geo.BlockDomains[0] != "tracker.test" {
+		t.Errorf("unexpected BlockDomains: %v", stUpdated.Geo.BlockDomains)
+	}
+	if stUpdated.Geo.GeoIPURL != "https://example.com/geoip.dat" {
+		t.Errorf("unexpected GeoIPURL: %s", stUpdated.Geo.GeoIPURL)
+	}
+}
+
+func TestApiNodesEditAction(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	node, err := protocol.ParseShareURI("vless://11111111-2222-3333-4444-555555555555@example.com:443?encryption=none&security=reality&sni=orig.sni.com&fp=chrome&pbk=12345&sid=abcdef&type=tcp#TestNode", "manual")
+	if err != nil {
+		t.Fatalf("failed to parse initial share URI: %v", err)
+	}
+	st := app.LoadState()
+	st.Nodes = []domain.NodeProfile{node}
+	st.ActiveNode = node.ID
+	_ = app.SaveState(st)
+
+	mux := app.BuildWebMux()
+	editBody := map[string]interface{}{
+		"action":  "edit",
+		"id":      node.ID,
+		"name":    "Updated-Node-Alias",
+		"address": "new-server.org",
+		"port":    8443,
+		"sni":     "new.sni.com",
+	}
+	bodyBytes, _ := json.Marshal(editBody)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/nodes", bytes.NewReader(bodyBytes)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on node edit, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	stAfter := app.LoadState()
+	if len(stAfter.Nodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(stAfter.Nodes))
+	}
+	updated := stAfter.Nodes[0]
+	if updated.Name != "Updated-Node-Alias" || updated.Address != "new-server.org" || updated.Port != 8443 {
+		t.Errorf("unexpected updated metadata: %+v", updated)
+	}
+	vObj := updated.Outbound["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})
+	if vObj["address"] != "new-server.org" || vObj["port"] != 8443 {
+		t.Errorf("expected outbound vnext to be updated, got: %v", vObj)
+	}
+	reality := updated.Outbound["streamSettings"].(map[string]interface{})["realitySettings"].(map[string]interface{})
+	if reality["serverName"] != "new.sni.com" {
+		t.Errorf("expected reality serverName to be updated, got: %v", reality)
+	}
+
+	badBytes, _ := json.Marshal(map[string]interface{}{"action": "edit", "id": "non-existent-id", "name": "Bad"})
+	rrBad := httptest.NewRecorder()
+	mux.ServeHTTP(rrBad, httptest.NewRequest(http.MethodPost, "/api/nodes", bytes.NewReader(badBytes)))
+	if rrBad.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for missing node, got %d", rrBad.Code)
+	}
+}
+
+func TestApiLogsDownload(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	logContent := "2026-11-20 00:00:01 [info] passwall started\n2026-11-20 00:00:02 [info] connected to proxy\n"
+	if err := os.WriteFile(app.LogFile, []byte(logContent), 0644); err != nil {
+		t.Fatalf("failed to write mock log: %v", err)
+	}
+
+	mux := app.BuildWebMux()
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/logs?download=1", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rr.Code)
+	}
+	disp := rr.Header().Get("Content-Disposition")
+	if !strings.Contains(disp, "attachment; filename=\"passwall-runtime-") {
+		t.Errorf("unexpected Content-Disposition header: %s", disp)
+	}
+	if rr.Body.String() != logContent {
+		t.Errorf("downloaded logs mismatch: got %q, want %q", rr.Body.String(), logContent)
+	}
+}
+
+func TestApiStatusResourceMetricsAndBattery(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rr.Code)
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &res); err != nil {
+		t.Fatalf("json unmarshal failed: %v", err)
+	}
+	for _, field := range []string{"battery_pct", "module_cpu", "module_ram_str", "xray_cpu", "xray_ram_str"} {
+		if _, ok := res[field]; !ok {
+			t.Errorf("expected %s field in status response", field)
+		}
+	}
+}
+
+func TestWebUIStatusTabAndEditModalElements(t *testing.T) {
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`id="t-status" onclick="showTab('status')">Status</div>`,
+		`id="p-status" class="card"`,
+		`id="statBattery"`,
+		`id="statModule"`,
+		`id="statXray"`,
+		`id="statCardBattery"`,
+		`id="statCardModuleCPU"`,
+		`id="statCardXrayCPU"`,
+		`id="nodeEditModal" class="modal-bg hidden"`,
+		`id="editNodeName"`,
+		`id="editNodeAddress"`,
+		`id="editNodePort"`,
+		`Rule`,
+	})
+	compactedCSS := compactCSSForTest(web.DashboardCSS)
+	assertContainsAll(t, "web.DashboardCSS", compactedCSS, []string{
+		`.hidden{display:none !important}`,
+		`.modal-bg.hidden{display:none !important}`,
+	})
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
+		`m.style.display = "none"`,
+		`m.style.display = "flex"`,
+		`function openEditNode(`,
+		`function closeEditNode()`,
+		`function saveEditNode()`,
+		`function downloadLogs()`,
+		`document.addEventListener("visibilitychange"`,
+	})
+}
+
+func TestBackupAndRestoreAPIAndBundle(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	bypassIranFalse := false
+	node, err := protocol.ParseShareURI("vless://11111111-2222-3333-4444-555555555555@vpn.example.org:80?type=ws&security=none&path=%2Fws#PlainWS", "manual")
+	if err != nil {
+		t.Fatalf("ParseShareURI failed: %v", err)
+	}
+	st := domain.PanelState{
+		ProxyMode:          "global",
+		ActiveNode:         node.ID,
+		SubURL:             "https://sub.example.org/feed",
+		SubInsecure:        true,
+		AutoUpdateHours:    12,
+		LastSubUpdate:      "2026-11-25 10:00",
+		AppFilterMode:      "proxy",
+		SelectedUIDs:       []int{10101, 10202},
+		LocalhostProxy:     false,
+		AllowInsecureVless: true,
+		DNS:                domain.DNSConfig{RemoteDNS: "https://dns.google/dns-query", DirectDNS: "10.202.10.202", QueryStrategy: "UseIP"},
+		Geo:                domain.GeoConfig{BypassIran: &bypassIranFalse, ProxyDomains: []string{"geosite:openai"}},
+		Nodes:              []domain.NodeProfile{node},
+	}
+	_ = app.SaveState(st)
+	customCfg := `{"log":{"loglevel":"info"},"inbounds":[{"tag":"tproxy-in","listen":"0.0.0.0","port":12345,"protocol":"dokodemo-door"}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}],"routing":{"rules":[{"type":"field","domain":["custom.org"],"outboundTag":"direct"}]}}`
+	_ = os.WriteFile(app.BaseConfig, []byte(customCfg), 0644)
+
+	mux := app.BuildWebMux()
+	rrBk := httptest.NewRecorder()
+	mux.ServeHTTP(rrBk, httptest.NewRequest(http.MethodGet, "/api/backup?download=1", nil))
+	if rrBk.Code != http.StatusOK {
+		t.Fatalf("GET /api/backup failed with %d: %s", rrBk.Code, rrBk.Body.String())
+	}
+	if disp := rrBk.Header().Get("Content-Disposition"); !strings.Contains(disp, "passwall-backup-") {
+		t.Errorf("unexpected Content-Disposition: %q", disp)
+	}
+	backupBytes := rrBk.Body.Bytes()
+
+	_ = app.ResetBaseConfig()
+	_ = app.SaveState(domain.PanelState{ProxyMode: "direct", LocalhostProxy: true, Nodes: []domain.NodeProfile{}})
+
+	rrRes := httptest.NewRecorder()
+	mux.ServeHTTP(rrRes, httptest.NewRequest(http.MethodPost, "/api/restore", bytes.NewReader(backupBytes)))
+	if rrRes.Code != http.StatusOK {
+		t.Fatalf("POST /api/restore failed with %d: %s", rrRes.Code, rrRes.Body.String())
+	}
+
+	restored := app.LoadState()
+	if restored.ProxyMode != "global" || restored.LocalhostProxy || !restored.AllowInsecureVless {
+		t.Errorf("restored flags mismatch: %+v", restored)
+	}
+	if len(restored.Nodes) != 1 || restored.Nodes[0].ID != node.ID {
+		t.Errorf("expected restored node %s, got %+v", node.ID, restored.Nodes)
+	}
+	if restored.Geo.IsBypassIran() || len(restored.Geo.ProxyDomains) != 1 || restored.Geo.ProxyDomains[0] != "geosite:openai" {
+		t.Errorf("expected Geo fields preserved, got %+v", restored.Geo)
+	}
+	if len(restored.SelectedUIDs) != 2 || restored.SelectedUIDs[1] != 10202 {
+		t.Errorf("expected SelectedUIDs preserved, got %v", restored.SelectedUIDs)
+	}
+	if cfgBytes, err := os.ReadFile(app.BaseConfig); err != nil || !strings.Contains(string(cfgBytes), "custom.org") {
+		t.Errorf("expected custom BaseConfig restored, got: %s (err=%v)", string(cfgBytes), err)
+	}
+	if persistCfgBytes, err := os.ReadFile(app.PersistBaseConfig); err != nil || !strings.Contains(string(persistCfgBytes), "custom.org") {
+		t.Errorf("expected PersistBaseConfig restored")
+	}
+
+	_ = app.SaveState(domain.PanelState{ProxyMode: "rule", LocalhostProxy: true, Nodes: []domain.NodeProfile{}})
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "backup.json")
+	_, _ = fw.Write(backupBytes)
+	_ = mw.Close()
+
+	reqMp := httptest.NewRequest(http.MethodPost, "/api/restore", &mpBuf)
+	reqMp.Header.Set("Content-Type", mw.FormDataContentType())
+	rrMp := httptest.NewRecorder()
+	mux.ServeHTTP(rrMp, reqMp)
+	if rrMp.Code != http.StatusOK {
+		t.Fatalf("multipart /api/restore failed with %d: %s", rrMp.Code, rrMp.Body.String())
+	}
+	if stAfter := app.LoadState(); stAfter.ProxyMode != "global" || !stAfter.AllowInsecureVless {
+		t.Errorf("multipart restore did not restore expected fields: %+v", stAfter)
+	}
+
+	rrBad := httptest.NewRecorder()
+	mux.ServeHTTP(rrBad, httptest.NewRequest(http.MethodPost, "/api/restore", strings.NewReader(`{"format":"unknown","version":99}`)))
+	if rrBad.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for invalid backup format, got %d", rrBad.Code)
+	}
+}
+
+func TestFullNodeEditorCreateEditExportAndRawJSON(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	createPayload := `{
+		"action": "create", "full_edit": true, "name": "FullVlessNode", "protocol": "vless",
+		"address": "node1.example.org", "port": 443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811",
+		"flow": "", "encryption": "none", "network": "xhttp", "host": "cdn.example.org",
+		"path": "/xhttp-v1", "xhttp_mode": "packet-up", "security": "reality",
+		"sni": "www.microsoft.com", "fp": "chrome", "pbk": "REALITY_PUB_KEY", "sid": "a1b2", "spx": "/spx", "activate": true
+	}`
+	rrCr := httptest.NewRecorder()
+	mux.ServeHTTP(rrCr, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(createPayload)))
+	if rrCr.Code != http.StatusOK {
+		t.Fatalf("create full node failed: %d %s", rrCr.Code, rrCr.Body.String())
+	}
+	var crResp map[string]interface{}
+	_ = json.Unmarshal(rrCr.Body.Bytes(), &crResp)
+	nodeID, _ := crResp["id"].(string)
+	if nodeID == "" {
+		t.Fatalf("expected created node id")
+	}
+
+	st := app.LoadState()
+	if len(st.Nodes) != 1 || st.ActiveNode != nodeID {
+		t.Fatalf("expected 1 active node %s, got %+v", nodeID, st)
+	}
+	ss := st.Nodes[0].Outbound["streamSettings"].(map[string]interface{})
+	if ss["network"] != "xhttp" || ss["security"] != "reality" {
+		t.Errorf("unexpected streamSettings: %+v", ss)
+	}
+	xh := ss["xhttpSettings"].(map[string]interface{})
+	if xh["path"] != "/xhttp-v1" || xh["host"] != "cdn.example.org" || xh["mode"] != "packet-up" {
+		t.Errorf("unexpected xhttpSettings: %+v", xh)
+	}
+
+	editPayload := fmt.Sprintf(`{
+		"action": "edit", "full_edit": true, "id": %q, "name": "EditedTrojanNode", "protocol": "trojan",
+		"address": "trojan.example.org", "port": 8443, "password": "super-secret-password",
+		"network": "grpc", "service_name": "myGrpcSvc", "grpc_multi_mode": true, "grpc_authority": "auth.example.org",
+		"security": "tls", "sni": "trojan.example.org", "fp": "firefox", "alpn": "h2,http/1.1", "allow_insecure": true
+	}`, nodeID)
+	rrEd := httptest.NewRecorder()
+	mux.ServeHTTP(rrEd, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(editPayload)))
+	if rrEd.Code != http.StatusOK {
+		t.Fatalf("full edit failed: %d %s", rrEd.Code, rrEd.Body.String())
+	}
+
+	st2 := app.LoadState()
+	edited := st2.Nodes[0]
+	if edited.Protocol != "trojan" || edited.Address != "trojan.example.org" || edited.Port != 8443 {
+		t.Errorf("unexpected edited node metadata: %+v", edited)
+	}
+	gs := edited.Outbound["streamSettings"].(map[string]interface{})["grpcSettings"].(map[string]interface{})
+	if gs["serviceName"] != "myGrpcSvc" || gs["multiMode"] != true || gs["authority"] != "auth.example.org" {
+		t.Errorf("unexpected grpcSettings: %+v", gs)
+	}
+
+	rrExp := httptest.NewRecorder()
+	mux.ServeHTTP(rrExp, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(fmt.Sprintf(`{"action":"export_uri","id":%q}`, nodeID))))
+	if rrExp.Code != http.StatusOK {
+		t.Fatalf("export_uri failed: %d %s", rrExp.Code, rrExp.Body.String())
+	}
+	var expResp map[string]string
+	_ = json.Unmarshal(rrExp.Body.Bytes(), &expResp)
+	if !strings.HasPrefix(expResp["uri"], "trojan://super-secret-password@trojan.example.org:8443") {
+		t.Errorf("unexpected exported URI: %s", expResp["uri"])
+	}
+
+	rrParse := httptest.NewRecorder()
+	mux.ServeHTTP(rrParse, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(fmt.Sprintf(`{"action":"parse_uri","uri":%q}`, expResp["uri"]))))
+	if rrParse.Code != http.StatusOK {
+		t.Fatalf("parse_uri failed: %d %s", rrParse.Code, rrParse.Body.String())
+	}
+
+	rawEditPayload := fmt.Sprintf(`{
+		"action": "edit", "id": %q, "name": "RawHy2",
+		"outbound": {
+			"protocol": "hysteria",
+			"settings": {"version": 2, "address": "hy2.example.org", "port": 9443},
+			"streamSettings": {
+				"network": "hysteria", "security": "tls",
+				"tlsSettings": {"serverName": "hy2.example.org", "alpn": ["h3"]},
+				"hysteriaSettings": {"version": 2, "auth": "hy2pass"}
+			}
+		}
+	}`, nodeID)
+	rrRaw := httptest.NewRecorder()
+	mux.ServeHTTP(rrRaw, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(rawEditPayload)))
+	if rrRaw.Code != http.StatusOK {
+		t.Fatalf("raw outbound edit failed: %d %s", rrRaw.Code, rrRaw.Body.String())
+	}
+	if st3 := app.LoadState(); st3.Nodes[0].Protocol != "hysteria2" || st3.Nodes[0].Address != "hy2.example.org" || st3.Nodes[0].Port != 9443 {
+		t.Errorf("raw outbound sync mismatch: %+v", st3.Nodes[0])
+	}
+}
+
+func TestWebUINewFeaturesElements(t *testing.T) {
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`id="allowInsecureVlessChk"`,
+		`id="vlessInsecureAlert"`,
+		`id="btnDownloadBackup"`,
+		`id="restoreFileInput"`,
+		`id="btnRestoreBackup"`,
+		`id="btnNewNode"`,
+		`id="editNodeProtocol"`,
+		`id="editNodeUUID"`,
+		`id="editNodeFlow"`,
+		`id="editNodeVlessEncryption"`,
+		`id="editNodeNetwork"`,
+		`id="editNodeSecurity"`,
+		`id="editNodeRealityPBK"`,
+		`id="editNodeRawJSON"`,
+		`id="dnsRedirectChk"`,
+		`id="dnsRemoteStrategySel"`,
+		`id="dnsDirectStrategySel"`,
+		`id="geoDomainStrategySel"`,
+		`id="geoDomainMatcherSel"`,
+		`id="editNodeDomainStrategy"`,
+	})
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
+		`function toggleAllowInsecureVless(`,
+		`/api/vless_insecure`,
+		`function downloadBackup()`,
+		`function restoreBackup()`,
+		`/api/backup`,
+		`/api/restore`,
+		`function openCreateNode()`,
+		`function setEditTab(`,
+		`function duplicateEditNode()`,
+		`function applyDNSUI(`,
+	})
+}
+
+func TestPasswall2APIsBackupAndSockoptDomainStrategy(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	rrBadDNS := httptest.NewRecorder()
+	mux.ServeHTTP(rrBadDNS, httptest.NewRequest(http.MethodPost, "/api/dns", strings.NewReader(`{"direct_query_strategy":"BadVal"}`)))
+	if rrBadDNS.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid direct_query_strategy, got %d", rrBadDNS.Code)
+	}
+
+	rrDNS := httptest.NewRecorder()
+	mux.ServeHTTP(rrDNS, httptest.NewRequest(http.MethodPost, "/api/dns", strings.NewReader(`{
+		"remote_dns":"https://dns.google/dns-query", "direct_dns":"77.88.8.8",
+		"direct_query_strategy":"UseIP", "remote_query_strategy":"UseIPv6", "dns_redirect":false
+	}`)))
+	if rrDNS.Code != http.StatusOK {
+		t.Fatalf("POST /api/dns failed: %d %s", rrDNS.Code, rrDNS.Body.String())
+	}
+
+	rrDNSGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrDNSGet, httptest.NewRequest(http.MethodGet, "/api/dns", nil))
+	var dnsResp domain.DNSConfig
+	_ = json.Unmarshal(rrDNSGet.Body.Bytes(), &dnsResp)
+	if dnsResp.DirectQueryStrategy != "UseIP" || dnsResp.RemoteQueryStrategy != "UseIPv6" || dnsResp.IsDNSRedirect() {
+		t.Fatalf("unexpected GET /api/dns response: %+v", dnsResp)
+	}
+
+	rrBadGeo := httptest.NewRecorder()
+	mux.ServeHTTP(rrBadGeo, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"domain_strategy":"BadStrategy"}`)))
+	if rrBadGeo.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid domain_strategy, got %d", rrBadGeo.Code)
+	}
+	rrBadMatcher := httptest.NewRecorder()
+	mux.ServeHTTP(rrBadMatcher, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"domain_matcher":"mph-only"}`)))
+	if rrBadMatcher.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid domain_matcher, got %d", rrBadMatcher.Code)
+	}
+
+	rrGeo := httptest.NewRecorder()
+	mux.ServeHTTP(rrGeo, httptest.NewRequest(http.MethodPost, "/api/geo", strings.NewReader(`{"domain_strategy":"IPOnDemand","domain_matcher":"linear"}`)))
+	if rrGeo.Code != http.StatusOK {
+		t.Fatalf("POST /api/geo failed: %d %s", rrGeo.Code, rrGeo.Body.String())
+	}
+	rrGeoGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrGeoGet, httptest.NewRequest(http.MethodGet, "/api/geo", nil))
+	var geoResp map[string]interface{}
+	_ = json.Unmarshal(rrGeoGet.Body.Bytes(), &geoResp)
+	if geoResp["domain_strategy"] != "IPOnDemand" || geoResp["domain_matcher"] != "linear" {
+		t.Fatalf("unexpected GET /api/geo domain options: %v", geoResp)
+	}
+
+	rrCreate := httptest.NewRecorder()
+	mux.ServeHTTP(rrCreate, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(`{
+		"action":"create","full_edit":true,"name":"SS-Sockopt","protocol":"shadowsocks",
+		"address":"ss.example.org","port":8388,"password":"secret","ss_method":"aes-256-gcm",
+		"network":"tcp","security":"none","sockopt_domain_strategy":"UseIPv4"
+	}`)))
+	if rrCreate.Code != http.StatusOK {
+		t.Fatalf("create ss node failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	stAfterCreate := app.LoadState()
+	if len(stAfterCreate.Nodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(stAfterCreate.Nodes))
+	}
+	sockDS := stAfterCreate.Nodes[0].Outbound["streamSettings"].(map[string]interface{})["sockopt"].(map[string]interface{})["domainStrategy"]
+	if sockDS != "UseIPv4" {
+		t.Errorf("expected sockopt.domainStrategy UseIPv4 on created node, got %v", sockDS)
+	}
+
+	rrBkp := httptest.NewRecorder()
+	mux.ServeHTTP(rrBkp, httptest.NewRequest(http.MethodGet, "/api/backup", nil))
+	if rrBkp.Code != http.StatusOK {
+		t.Fatalf("backup failed: %d", rrBkp.Code)
+	}
+	_ = app.SaveState(domain.PanelState{ProxyMode: "direct"})
+	rrRes := httptest.NewRecorder()
+	mux.ServeHTTP(rrRes, httptest.NewRequest(http.MethodPost, "/api/restore", bytes.NewReader(rrBkp.Body.Bytes())))
+	if rrRes.Code != http.StatusOK {
+		t.Fatalf("restore failed: %d %s", rrRes.Code, rrRes.Body.String())
+	}
+	restored := app.LoadState()
+	if restored.DNS.DirectQueryStrategy != "UseIP" || restored.DNS.RemoteQueryStrategy != "UseIPv6" || restored.DNS.IsDNSRedirect() {
+		t.Errorf("DNS settings not preserved after restore: %+v", restored.DNS)
+	}
+	if restored.Geo.EffectiveDomainStrategy() != "IPOnDemand" || restored.Geo.EffectiveDomainMatcher() != "linear" {
+		t.Errorf("Geo domain strategy/matcher not preserved after restore: %+v", restored.Geo)
+	}
+
+	clearDS := ""
+	if err := protocol.ApplyNodeEditRequest(&restored.Nodes[0], domain.NodeEditRequest{
+		FullEdit: true, Protocol: "shadowsocks", Address: "ss.example.org", Port: 8388,
+		Password: "secret", SSMethod: "aes-256-gcm", Network: "tcp", Security: "none",
+		SockoptDomainStrategy: &clearDS,
+	}); err != nil {
+		t.Fatalf("clear sockopt_domain_strategy: %v", err)
+	}
+	if _, hasSS := restored.Nodes[0].Outbound["streamSettings"]; hasSS {
+		t.Errorf("expected streamSettings cleaned up when clearing sockopt_domain_strategy on plain shadowsocks")
+	}
+}
+
+func TestWebDashboardEmbeddedAndServed(t *testing.T) {
+	mux := app.BuildWebMux()
+	for _, tc := range []struct {
+		diskPath    string
+		route       string
+		embedded    string
+		contentType string
+		prefix      string
+	}{
+		{repoPath("web", "dashboard.html"), "/", web.DashboardHTML, "text/html", "<!DOCTYPE html>"},
+		{repoPath("web", "static", "styles.css"), "/static/styles.css", web.DashboardCSS, "text/css", ""},
+		{repoPath("web", "static", "app.js"), "/static/app.js", web.DashboardJS, "application/javascript", ""},
+	} {
+		rawFile, err := os.ReadFile(tc.diskPath)
+		if err != nil {
+			t.Fatalf("failed reading %s: %v", tc.diskPath, err)
+		}
+		if tc.embedded != string(rawFile) {
+			t.Fatalf("embedded asset for %s does not match file on disk", tc.diskPath)
+		}
+		if tc.prefix != "" && !strings.HasPrefix(tc.embedded, tc.prefix) {
+			t.Fatalf("embedded %s missing prefix %q", tc.diskPath, tc.prefix)
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tc.route, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for GET %s, got %d", tc.route, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); !strings.Contains(ct, tc.contentType) {
+			t.Errorf("GET %s expected content-type %q, got %q", tc.route, tc.contentType, ct)
+		}
+		if cc := rr.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("GET %s expected Cache-Control: no-store, got %q", tc.route, cc)
+		}
+		if rr.Body.String() != tc.embedded {
+			t.Errorf("GET %s body mismatch against embedded asset", tc.route)
+		}
+	}
+}

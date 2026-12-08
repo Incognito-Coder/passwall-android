@@ -1,0 +1,235 @@
+package app
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"passwall-droid/internal/domain"
+	"passwall-droid/internal/sys"
+)
+
+func isRunning() (int, bool) {
+	data, err := os.ReadFile(PidFile)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return 0, false
+	}
+	if err := proc.Signal(syscall.Signal(0)); err != nil {
+		return 0, false
+	}
+	return pid, true
+}
+
+func runCLIAction(action string, args []string) bool {
+	binName := "passwall-droid"
+	if len(args) > 0 {
+		binName = filepath.Base(args[0])
+	}
+
+	switch action {
+	case "stop":
+		if pid, ok := isRunning(); ok {
+			p, _ := os.FindProcess(pid)
+			_ = p.Signal(syscall.SIGTERM)
+			for i := 0; i < 20; i++ {
+				if _, alive := isRunning(); !alive {
+					break
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+		}
+		CleanupIptables()
+		CleanupPolicyRouting()
+		_ = os.Remove(PidFile)
+		_ = os.Remove(RuntimeConfig)
+		fmt.Println("Stopped passwall-droid.")
+		return true
+
+	case "status":
+		if pid, ok := isRunning(); ok {
+			mode := "REDIRECT (nat)"
+			if DetectTproxy() {
+				mode = "TPROXY (mangle)"
+			}
+			fmt.Printf("Running (PID %d, Mode: %s, WebUI: http://127.0.0.1:9090 or http://%s)\n", pid, mode, WebListenAddr)
+			os.Exit(0)
+		}
+		fmt.Println("Stopped")
+		os.Exit(1)
+
+	case "reset-config":
+		if err := ResetBaseConfig(); err != nil {
+			fmt.Printf("Failed to reset config: %v\n", err)
+			os.Exit(1)
+		}
+		if pid, ok := isRunning(); ok {
+			p, _ := os.FindProcess(pid)
+			_ = p.Signal(syscall.SIGHUP)
+			fmt.Println("Base Xray config reset to default. Sent reload signal to passwall-droid.")
+		} else {
+			fmt.Println("Base Xray config reset to default.")
+		}
+		return true
+
+	case "geo-source":
+		handleCLIGeoSource(binName, args)
+		return true
+
+	case "update-geo":
+		handleCLIUpdateGeo(args)
+		return true
+
+	case "backup":
+		handleCLIBackup(args)
+		return true
+
+	case "restore":
+		handleCLIRestore(binName, args)
+		return true
+
+	case "start":
+		if pid, ok := isRunning(); ok {
+			fmt.Printf("Already running (PID %d)\n", pid)
+			return true
+		}
+		return false
+
+	default:
+		fmt.Printf("Usage: %s [start|stop|status|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		os.Exit(1)
+	}
+	return true
+}
+
+func handleCLIGeoSource(binName string, args []string) {
+	if len(args) < 3 || strings.TrimSpace(args[2]) == "" {
+		st := LoadState()
+		fmt.Printf("Configured Geo Source: %s\n", st.Geo.EffectiveGeoSource())
+		fmt.Printf("Installed Geo Source:  %s\n", st.Geo.EffectiveInstalledGeoSourceFor(DefaultGeoSource))
+		fmt.Printf("GeoIP URL:   %s\n", st.Geo.GeoIPURL)
+		fmt.Printf("GeoSite URL: %s\n", st.Geo.GeoSiteURL)
+		if st.Geo.LastGeoUpdate != "" {
+			fmt.Printf("Last Update: %s\n", st.Geo.LastGeoUpdate)
+		}
+		return
+	}
+	sourceArg := strings.TrimSpace(args[2])
+	p, ok := domain.LookupGeoPreset(sourceArg)
+	if !ok {
+		fmt.Printf("Unknown geo source %q (expected: chocolate4u, fdeghy, or loyalsoldier)\n", sourceArg)
+		os.Exit(1)
+	}
+	st := LoadState()
+	st.Geo.GeoSource = p.ID
+	st.Geo.GeoIPURL = p.GeoIPURL
+	st.Geo.GeoSiteURL = p.GeoSiteURL
+	SanitizePanelState(&st)
+	if err := SaveState(st); err != nil {
+		fmt.Printf("Failed saving geo source: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Switched configured geo source to %s (%s). Run '%s update-geo' to download.\n", p.ID, p.Repo, binName)
+}
+
+func handleCLIUpdateGeo(args []string) {
+	sourceArg := ""
+	if len(args) > 2 {
+		sourceArg = strings.TrimSpace(args[2])
+	}
+	if sourceArg != "" {
+		fmt.Printf("Switching to geo source %q and updating GeoIP and GeoSite databases over direct WAN...\n", sourceArg)
+	} else {
+		fmt.Println("Updating GeoIP and GeoSite databases over direct WAN...")
+	}
+	if err := UpdateGeoAssetsWithSource(sourceArg, "", ""); err != nil {
+		fmt.Printf("Error updating geo assets: %v\n", err)
+		os.Exit(1)
+	}
+	if pid, ok := isRunning(); ok {
+		p, _ := os.FindProcess(pid)
+		_ = p.Signal(syscall.SIGHUP)
+		fmt.Println("Geo databases updated successfully. Sent reload signal to passwall-droid.")
+	} else {
+		fmt.Println("Geo databases updated successfully.")
+	}
+}
+
+func handleCLIBackup(args []string) {
+	data, err := CreateBackupBundle()
+	if err != nil {
+		fmt.Printf("Backup failed: %v\n", err)
+		os.Exit(1)
+	}
+	if len(args) > 2 && strings.TrimSpace(args[2]) != "" {
+		outPath := strings.TrimSpace(args[2])
+		if err := WriteSyncedFile(outPath, data); err != nil {
+			fmt.Printf("Failed writing backup file %s: %v\n", outPath, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Backup saved to %s\n", outPath)
+		return
+	}
+	fmt.Println(string(data))
+}
+
+func handleCLIRestore(binName string, args []string) {
+	if len(args) < 3 || strings.TrimSpace(args[2]) == "" {
+		fmt.Printf("Usage: %s restore <backup-file.json>\n", binName)
+		os.Exit(1)
+	}
+	raw, err := os.ReadFile(strings.TrimSpace(args[2]))
+	if err != nil {
+		fmt.Printf("Failed reading backup file: %v\n", err)
+		os.Exit(1)
+	}
+	stRestored, cfgRestored, err := RestoreBackupBundle(raw)
+	if err != nil {
+		fmt.Printf("Restore failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Backup restored (%d nodes, config=%v).\n", len(stRestored.Nodes), cfgRestored)
+}
+
+// Run executes the CLI command or long-lived Passwall daemon using args (typically os.Args).
+func Run(args []string) {
+	action := "start"
+	if len(args) > 1 {
+		action = args[1]
+	}
+	if runCLIAction(action, args) {
+		return
+	}
+
+	LogSink.SetPath(LogFile)
+	log.SetOutput(LogSink)
+	SyncPersistentConfigs()
+	_ = os.WriteFile(PidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
+	defer os.Remove(PidFile)
+	defer os.Remove(RuntimeConfig)
+
+	useTproxy = DetectTproxy()
+	StartWebDashboard()
+	go WatchdogLoop()
+	go SubscriptionAutoUpdater()
+
+	if err := StartProxyEngine(); err != nil {
+		log.Printf("[passwall-droid] initial proxy start warning: %v (WebUI active at http://%s)", err, WebListenAddr)
+	}
+
+	<-sys.NotifySignals()
+	StopProxyEngine()
+	log.Println("[passwall-droid] daemon shutdown complete")
+}
