@@ -1,3 +1,5 @@
+<div dir="rtl" align="right">
+
 # پس‌وال اندروید (پروکسی شفاف Magisk / KernelSU)
 
 [English](README.md) | [فارسی](README_FA.md)
@@ -40,13 +42,21 @@
 پس از نصب ماژول در **Magisk**، **KernelSU** یا **APatch** و راه‌اندازی مجدد گوشی، سرویس پروکسی به طور خودکار در پس‌زمینه فعال می‌شود.
 
 - **روی همان گوشی:** مرورگر خود را باز کرده و آدرس زیر را وارد نمایید:
+  <div dir="ltr" align="left">
+
   ```text
   http://127.0.0.1:9090
   ```
+
+  </div>
 - **از سایر دستگاه‌های متصل به وای‌فای یا هات‌اسپات (کامپیوتر، لپ‌تاپ، تبلت):**
+  <div dir="ltr" align="left">
+
   ```text
   http://<phone-ip>:9090
   ```
+
+  </div>
   *(آدرس آی‌پی دستگاه را می‌توانید در بخش **Settings -> About Phone -> Status Information -> IP address** یا با اجرای دستور `ip addr show wlan0` در ترموکس پیدا کنید).*
 
 ---
@@ -163,6 +173,8 @@
 
 ## بیلد و کامپایل نسخه جدید
 
+<div dir="ltr" align="left">
+
 ```bash
 chmod +x build.sh
 
@@ -176,11 +188,15 @@ chmod +x build.sh
 MOD_VERSION=v1.2.7 MOD_VERSION_CODE=127 GEO_SOURCE=fdeghy ./build.sh
 ```
 
+</div>
+
 در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.2.7 && git push origin v1.2.7`)، اکشن گیت‌هاب به طور خودکار بیلد دوتایی ARMv7 و ARM64 را به همراه هسته Xray و دیتابیس‌های ژئو ساخته و فایل زیپ ماژول را در Release منتشر می‌کند.
 
 ---
 
 ## دستورات خط فرمان (ADB / Termux)
+
+<div dir="ltr" align="left">
 
 ```bash
 su -c passwall status        # مشاهده وضعیت سرویس و پورت‌ها
@@ -193,6 +209,8 @@ su -c passwall update-geo fdeghy       # تغییر منبع به FDeghy/Iran-v2
 su -c passwall update-geo chocolate4u  # تغییر منبع به Chocolate4U/Iran-v2ray-rules و آپدیت
 ```
 
+</div>
+
 مسیر لاگ‌ها: `/data/adb/passwall-android.log`  
 مسیر ذخیره‌سازی دائمی تنظیمات: `/data/adb/passwall/`
 
@@ -201,3 +219,5 @@ su -c passwall update-geo chocolate4u  # تغییر منبع به Chocolate4U/Ir
 ## نویسنده و توسعه‌دهنده
 
 - **توسعه‌دهنده:** [Incognito-Coder](https://github.com/Incognito-Coder)
+
+</div>
