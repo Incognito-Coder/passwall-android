@@ -250,15 +250,15 @@ chmod +x build.sh
 ./build.sh
 
 # یا بیلد با مشخص کردن نسخه و versionCode دلخواه:
-./build.sh v1.2.7 127
+./build.sh v1.2.8 128
 
 # یا با متغیرهای محیطی (از جمله انتخاب منبع FDeghy به جای Chocolate4U):
-MOD_VERSION=v1.2.7 MOD_VERSION_CODE=127 GEO_SOURCE=fdeghy ./build.sh
+MOD_VERSION=v1.2.8 MOD_VERSION_CODE=128 GEO_SOURCE=fdeghy ./build.sh
 ```
 
 </div>
 
-در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.2.7 && git push origin v1.2.7`)، اکشن گیت‌هاب به طور خودکار بیلد دوتایی ARMv7 و ARM64 را به همراه هسته Xray و دیتابیس‌های ژئو ساخته و فایل زیپ ماژول را در Release منتشر می‌کند.
+در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.2.8 && git push origin v1.2.8`)، اکشن گیت‌هاب به طور خودکار بیلد دوتایی ARMv7 و ARM64 را به همراه هسته Xray و دیتابیس‌های ژئو ساخته و فایل زیپ ماژول را در Release منتشر می‌کند.
 
 ---
 
