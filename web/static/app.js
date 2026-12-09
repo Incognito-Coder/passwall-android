@@ -216,18 +216,18 @@ function loadGeo() {
     var ipBox = document.getElementById("geoipStatus");
     if (ipBox) {
       if (d.assets && d.assets.geoip && d.assets.geoip.exists) {
-        ipBox.innerHTML = esc(d.assets.geoip.size_formatted) + "<br><span style=\"color:#64748b\">" + esc(d.assets.geoip.mod_time) + "</span>";
+        ipBox.innerHTML = esc(d.assets.geoip.size_formatted) + "<br><span class=\"text-muted\">" + esc(d.assets.geoip.mod_time) + "</span>";
       } else {
-        ipBox.innerHTML = "<span style=\"color:#f87171\">Not installed</span>";
+        ipBox.innerHTML = "<span class=\"text-danger\">Not installed</span>";
       }
     }
 
     var siteBox = document.getElementById("geositeStatus");
     if (siteBox) {
       if (d.assets && d.assets.geosite && d.assets.geosite.exists) {
-        siteBox.innerHTML = esc(d.assets.geosite.size_formatted) + "<br><span style=\"color:#64748b\">" + esc(d.assets.geosite.mod_time) + "</span>";
+        siteBox.innerHTML = esc(d.assets.geosite.size_formatted) + "<br><span class=\"text-muted\">" + esc(d.assets.geosite.mod_time) + "</span>";
       } else {
-        siteBox.innerHTML = "<span style=\"color:#f87171\">Not installed</span>";
+        siteBox.innerHTML = "<span class=\"text-danger\">Not installed</span>";
       }
     }
   });
@@ -435,7 +435,7 @@ function refreshStatus() {
     var batText = (typeof d.battery_pct === "number" && d.battery_pct >= 0) ? (d.battery_pct + "%") : "N/A";
     var batStatus = d.battery_status ? (" (" + d.battery_status + ")") : "";
     var elBat = document.getElementById("statBattery");
-    if (elBat) elBat.innerHTML = "🔋 Battery: " + batText + batStatus;
+    if (elBat) elBat.innerHTML = "Battery: " + batText + batStatus;
     var elCardBat = document.getElementById("statCardBattery");
     if (elCardBat) elCardBat.innerHTML = batText;
     var elCardBatSt = document.getElementById("statCardBatteryStatus");
@@ -493,7 +493,7 @@ function refreshStatus() {
           esc(actNode.protocol.toUpperCase()) + " &bull; " + esc(actNode.address) + ":" + actNode.port +
           " &bull; Latency: " + lat;
       } else {
-        elCardNode.innerHTML = '<span style="color:#f59e0b">No proxy node currently active</span>';
+        elCardNode.innerHTML = '<span class="text-warn">No proxy node currently active</span>';
       }
     }
 
@@ -563,18 +563,18 @@ function renderSubs(subs) {
     var enabled = (s.enabled !== false);
     var autoTxt = (s.auto_update_hours > 0) ? ("Every " + s.auto_update_hours + "h") : "Manual";
     var cnt = s.node_count || 0;
-    html += '<div class="node-item" style="' + (enabled ? '' : 'opacity:0.65;') + '">' +
-      '<div class="node-info"><b>' + esc(s.name || 'Sub') + '</b> ' +
-      '<span class="badge-ver">' + cnt + ' nodes</span> ' +
+    html += '<div class="node-item' + (enabled ? '' : ' node-disabled') + '">' +
+      '<div class="node-info"><div class="node-head"><b>' + esc(s.name || 'Sub') + '</b>' +
+      '<span class="badge-ver">' + cnt + ' nodes</span>' +
       '<span class="badge-ver">' + esc(autoTxt) + '</span>' +
-      (enabled ? '' : ' <span class="badge-ver" style="background:#7f1d1d;color:#fca5a5">Disabled</span>') +
-      '<div class="node-sub">' + esc(s.url) + '</div>' +
+      (enabled ? '' : '<span class="badge-ver badge-danger">Disabled</span>') +
+      '</div><div class="node-sub">' + esc(s.url) + '</div>' +
       '<div class="node-sub">Last update: ' + esc(s.last_update || 'Never') + '</div></div>' +
       '<div class="row">' +
       '<button class="btn-blue btn-sm" type="button" onclick="fetchSub(\'' + escAttr(s.id) + '\')">Update</button>' +
       '<button class="btn-sm" type="button" onclick="editSub(\'' + escAttr(s.id) + '\')">Edit</button>' +
       '<button class="btn-sm" type="button" onclick="toggleSub(\'' + escAttr(s.id) + '\')">' + (enabled ? 'Disable' : 'Enable') + '</button>' +
-      '<button class="btn-red btn-sm" type="button" onclick="deleteSub(\'' + escAttr(s.id) + '\')">X</button>' +
+      '<button class="btn-red btn-sm" type="button" title="Delete subscription" onclick="deleteSub(\'' + escAttr(s.id) + '\')">&times;</button>' +
       '</div></div>';
   }
   box.innerHTML = html;
@@ -583,7 +583,7 @@ function renderSubs(subs) {
 function renderNodes(nodes, activeId) {
   var box = document.getElementById("nodeList");
   if (!nodes.length) {
-    box.innerHTML = '<div class="meta" style="color:#f59e0b;padding:6px 0;">⚠ No proxy nodes imported. Foreign sites (e.g. Google) require an active node to bypass censorship.</div>';
+    box.innerHTML = '<div class="notice-bar">No proxy nodes imported. Foreign sites (e.g. Google) require an active node to bypass censorship.</div>';
     return;
   }
   var subNameMap = {};
@@ -592,7 +592,7 @@ function renderNodes(nodes, activeId) {
   }
   var html = "";
   if (!activeId) {
-    html += '<div class="meta" style="color:#f59e0b;margin-bottom:6px;">⚠ No node currently active. Click &quot;Use&quot; on a node below to route traffic through it.</div>';
+    html += '<div class="notice-bar">No node currently active. Click &quot;Use&quot; on a node below to route traffic through it.</div>';
   }
   for (var i = 0; i < nodes.length; i++) {
     var n = nodes[i];
@@ -606,13 +606,16 @@ function renderNodes(nodes, activeId) {
     }
     var srcLbl = n.sub_id ? (subNameMap[n.sub_id] || 'sub') : (n.group || 'manual');
     html += '<div class="node-item' + (sel ? ' selected' : '') + '">' +
-      '<div class="node-info"><b>' + esc(n.name) + '</b><div class="node-sub">' +
-      esc(n.protocol.toUpperCase()) + ' (' + esc(srcLbl) + ') - ' + esc(n.address) + ':' + n.port + '</div></div>' +
+      '<div class="node-info"><div class="node-head"><b>' + esc(n.name) + '</b>' +
+      '<span class="badge-ver">' + esc(n.protocol.toUpperCase()) + '</span>' +
+      '<span class="badge-ver">' + esc(srcLbl) + '</span>' +
+      (sel ? '<span class="badge-ver badge-active">Active</span>' : '') +
+      '</div><div class="node-sub">' + esc(n.address) + ':' + n.port + '</div></div>' +
       '<div class="row">' + latHtml +
-      '<button class="btn-sm" onclick="pingOne(\'' + escAttr(n.id) + '\')">Ping</button>' +
-      '<button class="btn-blue btn-sm" onclick="openEditNode(\'' + escAttr(n.id) + '\')">Edit</button>' +
-      (sel ? '' : '<button class="btn-blue btn-sm" onclick="nodeAct(\'select\',\'' + escAttr(n.id) + '\')">Use</button>') +
-      '<button class="btn-red btn-sm" onclick="nodeAct(\'delete\',\'' + escAttr(n.id) + '\')">X</button>' +
+      '<button class="btn-sm" type="button" onclick="pingOne(\'' + escAttr(n.id) + '\')">Ping</button>' +
+      '<button class="btn-blue btn-sm" type="button" onclick="openEditNode(\'' + escAttr(n.id) + '\')">Edit</button>' +
+      (sel ? '' : '<button class="btn-blue btn-sm" type="button" onclick="nodeAct(\'select\',\'' + escAttr(n.id) + '\')">Use</button>') +
+      '<button class="btn-red btn-sm" type="button" title="Delete node" onclick="nodeAct(\'delete\',\'' + escAttr(n.id) + '\')">&times;</button>' +
       '</div></div>';
   }
   box.innerHTML = html;
@@ -1733,5 +1736,31 @@ window.addEventListener("keydown", function (e) {
   if (e.key === "Escape") { closeEditNode(); }
 });
 
+function applyThemeUI() {
+  var btn = document.getElementById("themeToggleBtn");
+  if (!btn) return;
+  var isLight = document.documentElement.getAttribute("data-theme") === "light";
+  if (isLight) {
+    btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+    btn.title = "Switch to Dark Theme";
+  } else {
+    btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+    btn.title = "Switch to Light Theme";
+  }
+}
+
+function toggleTheme() {
+  var isLight = document.documentElement.getAttribute("data-theme") === "light";
+  var next = isLight ? "dark" : "light";
+  if (next === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+  }
+  try { localStorage.setItem("pw_theme", next); } catch (e) { }
+  applyThemeUI();
+}
+
+applyThemeUI();
 refreshStatus();
 schedulePoll();
