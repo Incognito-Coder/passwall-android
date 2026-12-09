@@ -91,6 +91,7 @@
     <div class="tabs">
       <div class="tab active" id="t-status" onclick="showTab('status')">Status</div>
       <div class="tab" id="t-nodes" onclick="showTab('nodes')">Nodes &amp; Sub</div>
+      <div class="tab" id="t-clients" onclick="showTab('clients')">Clients</div>
       <div class="tab" id="t-dns" onclick="showTab('dns')">DNS</div>
       <div class="tab" id="t-geo" onclick="showTab('geo')">Geo Rules</div>
       <div class="tab" id="t-apps" onclick="showTab('apps')">Apps</div>
@@ -228,6 +229,48 @@
         </div>
         <div id="nodeList"></div>
       </div>
+    </div>
+
+    <div id="p-clients" class="card hidden">
+      <div class="header">
+        <div>
+          <div class="panel-heading" style="margin-bottom:2px">Tethered Clients (Hotspot &amp; USB)</div>
+          <div class="node-sub-prose" style="margin-top:0">Live device discovery via interfaces, ARP, neighbor cache, DHCP leases, and hostapd.</div>
+        </div>
+        <div class="row">
+          <span id="clientsScannedAt" class="badge-ver">Not scanned</span>
+          <button id="btnRefreshClients" class="btn-blue btn-sm" type="button" onclick="loadClients()">Refresh</button>
+        </div>
+      </div>
+
+      <div class="client-summary-grid">
+        <div class="stat-box">
+          <div class="stat-lbl">Total Connected</div>
+          <div class="stat-val" id="clientsTotalCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-lbl">Wi-Fi Hotspot</div>
+          <div class="stat-val stat-rx" id="clientsHotspotCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-lbl">USB Tethering</div>
+          <div class="stat-val stat-tx" id="clientsUsbCount">0</div>
+        </div>
+      </div>
+
+      <div id="tetherIfBar" class="chip-row mb-10"></div>
+
+      <div class="client-toolbar">
+        <div class="seg-track">
+          <button id="clientFilter-all" class="btn-active" type="button" onclick="setClientFilter('all')">All</button>
+          <button id="clientFilter-hotspot" type="button" onclick="setClientFilter('hotspot')">Hotspot</button>
+          <button id="clientFilter-usb" type="button" onclick="setClientFilter('usb')">USB</button>
+        </div>
+        <input id="clientSearch" type="text" placeholder="Filter hostname, IP, MAC, or interface..."
+          onkeyup="renderClients()">
+      </div>
+
+      <div id="clientsList">Scanning tethered clients...</div>
     </div>
 
     <div id="p-dns" class="card hidden">

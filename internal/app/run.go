@@ -100,6 +100,10 @@ func runCLIAction(action string, args []string) bool {
 		handleCLIRestore(binName, args)
 		return true
 
+	case "clients":
+		fmt.Print(sys.FormatTetherClientsSummary(GetTetherClients()))
+		return true
+
 	case "start":
 		if pid, ok := isRunning(); ok {
 			fmt.Printf("Already running (PID %d)\n", pid)
@@ -108,7 +112,7 @@ func runCLIAction(action string, args []string) bool {
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|stop|status|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|stop|status|clients|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true

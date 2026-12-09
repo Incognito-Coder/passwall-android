@@ -27,6 +27,10 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	origPackages := app.PackagesFile
 	origNetDev := app.ProcNetDevPath
 	origNetRoute := app.ProcNetRoutePath
+	origNetArp := app.ProcNetArpPath
+	origSysNet := app.SysClassNetDir
+	origLeaseGlobs := app.DHCPLeaseGlobs
+	origTetherRunner := app.TetherCmdRunner
 	origDefaultGeo := app.DefaultGeoSource
 	origDomainGeo := domain.DefaultGeoSource
 
@@ -45,6 +49,10 @@ func setupIsolatedTestEnv(t *testing.T) string {
 		app.PackagesFile = origPackages
 		app.ProcNetDevPath = origNetDev
 		app.ProcNetRoutePath = origNetRoute
+		app.ProcNetArpPath = origNetArp
+		app.SysClassNetDir = origSysNet
+		app.DHCPLeaseGlobs = origLeaseGlobs
+		app.TetherCmdRunner = origTetherRunner
 		app.DefaultGeoSource = origDefaultGeo
 		domain.DefaultGeoSource = origDomainGeo
 		app.TrafficMonitor.ResetTrafficStats(origNetDev, origNetRoute)
@@ -67,6 +75,10 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	app.PackagesFile = filepath.Join(tmpDir, "packages.list")
 	app.ProcNetDevPath = filepath.Join(tmpDir, "proc_net_dev")
 	app.ProcNetRoutePath = filepath.Join(tmpDir, "proc_net_route")
+	app.ProcNetArpPath = filepath.Join(tmpDir, "proc_net_arp")
+	app.SysClassNetDir = filepath.Join(tmpDir, "sys_class_net")
+	app.DHCPLeaseGlobs = []string{filepath.Join(tmpDir, "leases", "*lease*")}
+	app.TetherCmdRunner = nil
 
 	_ = os.MkdirAll(filepath.Dir(app.BaseConfig), 0755)
 	_ = os.MkdirAll(app.PersistDir, 0755)

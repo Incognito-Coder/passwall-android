@@ -33,10 +33,10 @@
   --btn-neutral-fg: #e4e4e7;
   --btn-neutral-border: rgba(255, 255, 255, 0.11);
 
-  --btn-green-bg: #15803d;
-  --btn-green-hover: #166534;
-  --btn-green-fg: #ffffff;
-  --btn-green-border: rgba(74, 222, 128, 0.28);
+  --btn-green-bg: rgba(34, 197, 94, 0.13);
+  --btn-green-hover: rgba(34, 197, 94, 0.22);
+  --btn-green-fg: #4ade80;
+  --btn-green-border: rgba(34, 197, 94, 0.28);
 
   --btn-blue-bg: rgba(59, 130, 246, 0.13);
   --btn-blue-hover: rgba(59, 130, 246, 0.22);
@@ -107,10 +107,10 @@ html[data-theme="light"] {
   --btn-neutral-fg: #1f2937;
   --btn-neutral-border: rgba(15, 23, 42, 0.14);
 
-  --btn-green-bg: #15803d;
-  --btn-green-hover: #166534;
-  --btn-green-fg: #ffffff;
-  --btn-green-border: #15803d;
+  --btn-green-bg: #ecfdf5;
+  --btn-green-hover: #d1fae5;
+  --btn-green-fg: #047857;
+  --btn-green-border: #a7f3d0;
 
   --btn-blue-bg: #eff6ff;
   --btn-blue-hover: #dbeafe;
@@ -207,6 +207,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 0%;
   min-width: 0;
 }
 
@@ -337,7 +338,8 @@ body {
   font-size: 12px;
   color: var(--text-secondary);
   margin-bottom: 10px;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .meta-mono {
@@ -346,7 +348,8 @@ body {
   font-size: 11px;
   color: var(--text-muted);
   margin-bottom: 10px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .row {
@@ -459,7 +462,6 @@ button:disabled {
   background: var(--btn-green-bg);
   color: var(--btn-green-fg);
   border-color: var(--btn-green-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .btn-green:hover:not(:disabled) {
@@ -678,7 +680,6 @@ textarea {
 
 .node-item.selected {
   border-color: var(--node-selected-border);
-  box-shadow: inset 3px 0 0 var(--signal-ok-fg);
   background: var(--node-selected-bg);
 }
 
@@ -708,7 +709,8 @@ textarea {
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .node-sub-prose {
@@ -824,11 +826,19 @@ textarea {
   border-bottom: none;
 }
 
+.app-row > div {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
 .app-row input[type=checkbox] {
-  width: 17px;
-  height: 17px;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
   margin: 0;
-  accent-color: var(--btn-green-bg);
+  accent-color: #16a34a;
 }
 
 pre {
@@ -1037,7 +1047,8 @@ pre {
 }
 
 .spotlight-box {
-  border-left: 3px solid var(--signal-ok-fg);
+  background: var(--node-selected-bg);
+  border-color: var(--node-selected-border);
 }
 
 .section-divider {
@@ -1133,16 +1144,10 @@ pre {
   padding: 11px;
 }
 
-.rule-card-direct {
-  border-top: 2px solid var(--rx-color);
-}
-
-.rule-card-proxy {
-  border-top: 2px solid var(--tx-color);
-}
-
+.rule-card-direct,
+.rule-card-proxy,
 .rule-card-block {
-  border-top: 2px solid var(--signal-err-fg);
+  border-color: var(--border-subtle);
 }
 
 .chip-row {
@@ -1166,7 +1171,7 @@ pre {
   width: 17px;
   height: 17px;
   margin: 0;
-  accent-color: var(--btn-green-bg);
+  accent-color: #16a34a;
 }
 
 input[type=file] {
@@ -1233,6 +1238,56 @@ code {
   color: var(--text-primary);
 }
 
+.modal-footer button {
+  flex: 1;
+}
+
+#btnSaveEditNode {
+  flex: 2;
+}
+
+.client-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.client-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.client-toolbar .seg-track {
+  margin-bottom: 0;
+  flex: 0 0 auto;
+  min-width: 210px;
+}
+
+.client-toolbar input {
+  flex: 1 1 180px;
+  margin-bottom: 0;
+}
+
+.badge-usb {
+  background: var(--btn-blue-bg);
+  color: var(--btn-blue-fg);
+  border-color: var(--btn-blue-border);
+}
+
+.badge-warn {
+  background: var(--signal-warn-bg);
+  color: var(--signal-warn-fg);
+  border-color: var(--signal-warn-border);
+}
+
+.client-row .node-info {
+  white-space: normal;
+}
+
 @media (min-width: 720px) {
   body {
     padding: 20px 18px 44px;
@@ -1242,15 +1297,7 @@ code {
     padding: 18px;
   }
 
-  .modal-footer button {
-  flex: 1;
-}
-
-#btnSaveEditNode {
-  flex: 2;
-}
-
-.stat-grid {
+  .stat-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
@@ -1270,8 +1317,160 @@ code {
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 600px) {
+  body {
+    padding: 10px 8px 28px;
+  }
+
+  .card {
+    padding: 13px;
+    border-radius: 12px;
+  }
+
+  .brand-wrap {
+    gap: 8px;
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+  }
+
+  .brand-sub {
+    font-size: 10px;
+  }
+
+  .badge {
+    height: 22px;
+    min-height: 22px;
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
+
+  .telemetry-strip {
+    gap: 5px;
+  }
+
+  .telemetry-cell {
+    font-size: 10px;
+    padding: 5px 6px;
+  }
+
+  .conn-bar {
+    gap: 5px;
+  }
+
+  .conn-pill {
+    padding: 0 7px;
+    font-size: 10.5px;
+  }
+
+  #btnCheckConn {
+    margin-left: auto;
+  }
+
+  button {
+    height: 38px;
+    min-height: 38px;
+    font-size: 12.5px;
+  }
+
+  .btn-sm {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .tab {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 11px;
+  }
+
+  input,
+  select {
+    height: 38px;
+    font-size: 14px;
+  }
+
   .field-grid {
     grid-template-columns: 1fr;
+  }
+
+  .speed-grid {
+    gap: 6px;
+  }
+
+  .stat-val-lg {
+    font-size: 17px;
+  }
+
+  .client-summary-grid {
+    gap: 6px;
+  }
+
+  .client-summary-grid .stat-box {
+    padding: 8px 6px;
+  }
+
+  .client-summary-grid .stat-lbl {
+    font-size: 10px;
+  }
+
+  .client-toolbar .seg-track {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .node-item {
+    padding: 11px;
+    gap: 9px;
+  }
+
+  .node-info {
+    flex: 1 1 100%;
+    white-space: normal;
+  }
+
+  .node-item > .row:last-child {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  #p-config .row button {
+    flex: 1 1 auto;
+  }
+
+  .modal-bg {
+    padding: 8px;
+  }
+
+  .modal-card {
+    padding: 14px;
+    max-height: 94vh;
+    border-radius: 12px;
+  }
+
+  .sub-tab {
+    height: auto;
+    min-height: 36px;
+    padding: 6px 6px;
+    font-size: 11px;
+    line-height: 1.2;
+    text-align: center;
+  }
+}
+
+@media (max-width: 440px) {
+  #btnSaveEditNode {
+    flex: 1 1 100%;
   }
 }

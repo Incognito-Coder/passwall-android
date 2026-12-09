@@ -481,3 +481,36 @@ type TrafficStats struct {
 	Interfaces []string `json:"interfaces"`
 	Available  bool     `json:"available"`
 }
+
+// TetherInterface describes an active Wi-Fi hotspot or USB tethering network interface.
+type TetherInterface struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"` // "hotspot" or "usb"
+	IP          string `json:"ip,omitempty"`
+	Up          bool   `json:"up"`
+	ClientCount int    `json:"client_count"`
+}
+
+// TetherClient describes a single device connected via Wi-Fi hotspot or USB tethering.
+type TetherClient struct {
+	IP           string   `json:"ip"`
+	IPv6         string   `json:"ipv6,omitempty"`
+	MAC          string   `json:"mac,omitempty"`
+	Hostname     string   `json:"hostname,omitempty"`
+	Interface    string   `json:"interface"`
+	Type         string   `json:"type"`   // "hotspot" or "usb"
+	State        string   `json:"state"`  // Kernel/neighbor state (REACHABLE, STALE, ARP, LEASE, HOSTAPD)
+	Status       string   `json:"status"` // Normalized status: "Active", "Idle", or "Lease"
+	Sources      []string `json:"sources"`
+	LeaseExpires string   `json:"lease_expires,omitempty"`
+}
+
+// TetherClientsSnapshot aggregates active tethering interfaces and discovered connected clients.
+type TetherClientsSnapshot struct {
+	Interfaces   []TetherInterface `json:"interfaces"`
+	Clients      []TetherClient    `json:"clients"`
+	HotspotCount int               `json:"hotspot_count"`
+	USBCount     int               `json:"usb_count"`
+	TotalCount   int               `json:"total_count"`
+	ScannedAt    string            `json:"scanned_at"`
+}

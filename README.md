@@ -22,22 +22,32 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>DNS Configuration (Dark)</strong><br>
-      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
+      <strong>Tethered Clients (Hotspot &amp; USB)</strong><br>
+      <img src="docs/screenshots/dashboard-clients-dark.png" alt="Passwall Android Tethered Clients Tab">
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>Per-App Split Tunneling (Apps)</strong><br>
-      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+      <strong>DNS Configuration (Dark)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
+      <strong>Per-App Split Tunneling (Apps)</strong><br>
+      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
       <strong>Backup &amp; Base Config (Config)</strong><br>
       <img src="docs/screenshots/dashboard-config-dark.png" alt="Passwall Android Config Tab">
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%" valign="top">
       <strong>Runtime Logs</strong><br>
       <img src="docs/screenshots/dashboard-logs-dark.png" alt="Passwall Android Logs Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>Mobile Browser View (390px)</strong><br>
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
     </td>
   </tr>
   <tr>
@@ -48,12 +58,6 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
     <td align="center" width="50%" valign="top">
       <strong>Geo Rules &amp; Routing Policy</strong><br>
       <img src="docs/screenshots/dashboard-geo-dark.png" alt="Passwall Android Geo Rules Tab">
-    </td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <strong>Mobile Browser View (390px)</strong><br>
-      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
     </td>
   </tr>
 </table>
@@ -68,6 +72,7 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 - **Embedded Web Control Panel (`http://127.0.0.1:9090` or `http://<phone-ip>:9090` on LAN):**
   - Switch routing modes (`Rule`, `Global`, `Direct`) with deadlock-free domain resolution for proxy nodes.
   - Dedicated **DNS Settings** tab: configure Remote DNS (`tcp://1.1.1.1`, `https://dns.google/dns-query`, etc.), Direct DNS (`223.5.5.5`, `10.202.10.202`, etc.), and Query Strategy (`UseIPv4`, `UseIP`, `UseIPv6`).
+  - Dedicated **Tethered Clients** tab (`Clients`): live discovery of connected Wi-Fi hotspot (`ap*`, `swlan*`, AP `wlan*`) and USB tethering (`rndis*`, `usb*`, `ncm*`) devices across Android 6–16+ showing IPv4/IPv6, MAC, hostname, interface, and neighbor/DHCP/hostapd state.
   - **Status & Resource Monitor:** Dedicated **Status Tab** and live resource pills displaying real-time battery percentage & charging status, daemon CPU & RAM (RSS), and Xray-core CPU & RAM usage.
   - **Edit Proxy Nodes:** Modify existing nodes on-the-fly (alias, server address, port, TLS/Reality SNI, or replace with an updated URI) with automatic hot-reload.
   - **Download Runtime Logs:** One-click download of full system and Xray logs as timestamped `.log` files directly from the dashboard.
@@ -143,6 +148,14 @@ Select your preferred traffic routing strategy:
   - Tap **Ping All** to test all imported nodes sequentially.
   - Tap **Fastest** to automatically test and switch to the lowest-latency reachable node.
   - Tap **Use** to make a specific node active immediately.
+
+---
+
+### 4b. Tethered Client Discovery (`Clients` Tab)
+Inspect devices connected via your phone's **Wi-Fi Hotspot** and **USB Tethering** in real time (Android 6–16+):
+- **Summary & Interface Pills:** Displays total connected clients, Wi-Fi Hotspot count, USB Tethering count, and active local tethering interfaces (`ap0`, `swlan0`, `rndis0`, `ncm0`, `wlan*`, etc.) while excluding upstream WAN interfaces.
+- **Multi-Source Discovery:** Fuses `/proc/net/arp`, `ip neigh`, legacy and Android 11+ APEX DHCP leases (`dnsmasq.leases`), `iw dev`, and `hostapd_cli` where available to report hostname, IPv4/IPv6 address, MAC address, interface, neighbor state (`REACHABLE` / `STALE` / `LEASE`), and discovery sources.
+- **Filter & Copy:** Filter by **All**, **Hotspot**, or **USB**, search by hostname/IP/MAC/interface, or copy any client IP in one tap.
 
 ---
 
@@ -227,6 +240,7 @@ When pushing a Git tag (e.g. `git tag v1.2.1 && git push origin v1.2.1`), the Gi
 
 ```bash
 su -c passwall status
+su -c passwall clients                     # Inspect connected hotspot & USB tethering clients
 su -c passwall stop
 su -c passwall start
 su -c passwall reset-config

@@ -1,6 +1,8 @@
 var cachedApps = [];
 var cachedNodes = [];
 var cachedSubs = [];
+var cachedClientsData = null;
+var clientFilterType = "all";
 var selectedUIDMap = {};
 var subInitialized = false;
 var dnsInitialized = false;
@@ -26,7 +28,7 @@ function showMsg(txt) {
 }
 
 function showTab(name) {
-  var tabs = ["status", "nodes", "dns", "geo", "apps", "config", "logs"];
+  var tabs = ["status", "nodes", "clients", "dns", "geo", "apps", "config", "logs"];
   for (var i = 0; i < tabs.length; i++) {
     var t = tabs[i];
     var tabEl = document.getElementById("t-" + t);
@@ -34,7 +36,13 @@ function showTab(name) {
     if (tabEl) tabEl.className = (t === name) ? "tab active" : "tab";
     if (panelEl) panelEl.className = (t === name) ? "card" : "card hidden";
   }
+  var activeTabEl = document.getElementById("t-" + name);
+  if (activeTabEl && activeTabEl.parentNode && activeTabEl.parentNode.scrollWidth > activeTabEl.parentNode.clientWidth) {
+    var nav = activeTabEl.parentNode;
+    nav.scrollLeft = Math.max(0, activeTabEl.offsetLeft - (nav.clientWidth - activeTabEl.offsetWidth) / 2);
+  }
   if (name === "status") { refreshStatus(); }
+  if (name === "clients") { loadClients(); }
   if (name === "dns") { loadDNS(); }
   if (name === "geo") { loadGeo(); }
   if (name === "apps") { loadApps(); }
@@ -1721,6 +1729,7 @@ function schedulePoll() {
   var delay = document.hidden ? 30000 : (statusVisible ? 2000 : 4000);
   pollTimer = setTimeout(function () {
     refreshStatus();
+    if (document.getElementById("p-clients") && document.getElementById("p-clients").className === "card") { loadClients(); }
     if (document.getElementById("p-logs").className === "card") { loadLogs(); }
     schedulePoll();
   }, delay);
@@ -1728,10 +1737,145 @@ function schedulePoll() {
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) {
     refreshStatus();
+    if (document.getElementById("p-clients") && document.getElementById("p-clients").className === "card") { loadClients(); }
     if (document.getElementById("p-logs").className === "card") { loadLogs(); }
   }
   schedulePoll();
 });
+
+function setClientFilter(kind) {
+  clientFilterType = kind || "all";
+  var kinds = ["all", "hotspot", "usb"];
+  for (var i = 0; i < kinds.length; i++) {
+    var btn = document.getElementById("clientFilter-" + kinds[i]);
+    if (btn) btn.className = (kinds[i] === clientFilterType) ? "btn-active" : "";
+  }
+  renderClients();
+}
+
+function copyClientIP(val) {
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val);
+    showMsg("Copied " + val);
+    return;
+  }
+  var ta = document.createElement("textarea");
+  ta.value = val;
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); showMsg("Copied " + val); } catch (e) { }
+  document.body.removeChild(ta);
+}
+
+function formatClientSourceTag(src) {
+  if (src === "arp") return "ARP";
+  if (src === "ip_neigh") return "Neigh";
+  if (src === "dhcp_lease") return "DHCP";
+  if (src === "hostapd") return "Hostapd";
+  return src;
+}
+
+function loadClients() {
+  req("GET", "/api/clients", null, function (code, text) {
+    if (code !== 200) { return; }
+    try {
+      cachedClientsData = JSON.parse(text);
+    } catch (e) {
+      return;
+    }
+    renderClients();
+  });
+}
+
+function renderClients() {
+  var d = cachedClientsData || {};
+  var elTot = document.getElementById("clientsTotalCount");
+  var elHot = document.getElementById("clientsHotspotCount");
+  var elUsb = document.getElementById("clientsUsbCount");
+  var elScan = document.getElementById("clientsScannedAt");
+  if (elTot) elTot.innerHTML = String(d.total_count || 0);
+  if (elHot) elHot.innerHTML = String(d.hotspot_count || 0);
+  if (elUsb) elUsb.innerHTML = String(d.usb_count || 0);
+  if (elScan && d.scanned_at) elScan.innerHTML = esc(d.scanned_at);
+
+  var ifBar = document.getElementById("tetherIfBar");
+  var ifaces = d.interfaces || [];
+  if (ifBar) {
+    if (!ifaces.length) {
+      ifBar.innerHTML = '<span class="badge-ver">No active hotspot or USB tethering interfaces detected</span>';
+    } else {
+      var ifHtml = "";
+      for (var ii = 0; ii < ifaces.length; ii++) {
+        var inf = ifaces[ii];
+        var tCls = (inf.type === "usb") ? "badge-ver badge-usb" : "badge-ver badge-active";
+        var lbl = inf.name + " (" + (inf.type === "usb" ? "USB" : "Hotspot") + (inf.ip ? (" • " + inf.ip) : "") + ")";
+        ifHtml += '<span class="' + tCls + '">' + esc(lbl) + '</span>';
+      }
+      ifBar.innerHTML = ifHtml;
+    }
+  }
+
+  var box = document.getElementById("clientsList");
+  if (!box) return;
+  var qEl = document.getElementById("clientSearch");
+  var q = qEl ? qEl.value.toLowerCase().trim() : "";
+  var list = d.clients || [];
+  var filtered = [];
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i];
+    if (clientFilterType !== "all" && c.type !== clientFilterType) { continue; }
+    if (q) {
+      var hay = ((c.hostname || "") + " " + (c.ip || "") + " " + (c.ipv6 || "") + " " + (c.mac || "") + " " + (c.interface || "")).toLowerCase();
+      if (hay.indexOf(q) === -1) { continue; }
+    }
+    filtered.push(c);
+  }
+
+  if (!filtered.length) {
+    box.innerHTML = '<div class="notice-bar">' +
+      (list.length ? "No tethered clients match the active filter." : "No connected hotspot or USB tethering clients detected.") +
+      '</div>';
+    return;
+  }
+
+  var html = "";
+  for (var ci = 0; ci < filtered.length; ci++) {
+    var cl = filtered[ci];
+    var isUsb = (cl.type === "usb");
+    var typeCls = isUsb ? "badge-ver badge-usb" : "badge-ver badge-active";
+    var typeLbl = isUsb ? "USB" : "Hotspot";
+    var stCls = "badge-ver";
+    if (cl.status === "Active") stCls = "badge-ver badge-active";
+    else if (cl.status === "Idle") stCls = "badge-ver badge-warn";
+
+    var srcs = cl.sources || [];
+    var srcTags = "";
+    for (var si = 0; si < srcs.length; si++) {
+      srcTags += '<span class="badge-ver">' + esc(formatClientSourceTag(srcs[si])) + '</span>';
+    }
+    var primaryIP = cl.ip || cl.ipv6 || "-";
+    var subParts = [];
+    if (cl.ip) subParts.push("IP: " + cl.ip);
+    if (cl.ipv6) subParts.push("IPv6: " + cl.ipv6);
+    if (cl.mac) subParts.push("MAC: " + cl.mac);
+    if (cl.lease_expires) subParts.push("Lease: " + cl.lease_expires);
+
+    html += '<div class="node-item client-row' + (cl.status === "Active" ? ' selected' : '') + '">' +
+      '<div class="node-info"><div class="node-head"><b>' + esc(cl.hostname || "Unnamed Device") + '</b>' +
+      '<span class="' + typeCls + '">' + typeLbl + '</span>' +
+      '<span class="badge-ver">' + esc(cl.interface) + '</span>' +
+      '<span class="' + stCls + '">' + esc(cl.status || "Idle") + '</span>' +
+      '</div><div class="node-sub">' + esc(subParts.join(" • ") || primaryIP) + '</div>' +
+      (srcTags ? '<div class="row mt-6">' + srcTags + '</div>' : '') +
+      '</div>' +
+      '<div class="row">' +
+      '<span class="badge-ver">' + esc(cl.state || "UNKNOWN") + '</span>' +
+      (primaryIP !== "-" ? '<button class="btn-sm" type="button" onclick="copyClientIP(\'' + escAttr(primaryIP) + '\')">Copy IP</button>' : '') +
+      '</div></div>';
+  }
+  box.innerHTML = html;
+}
 window.addEventListener("keydown", function (e) {
   if (e.key === "Escape") { closeEditNode(); }
 });

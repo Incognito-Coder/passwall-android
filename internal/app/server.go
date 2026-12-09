@@ -113,6 +113,7 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/ping", handlePing)
 	mux.HandleFunc("/api/nodes", handleNodes)
 	mux.HandleFunc("/api/apps", handleApps)
+	mux.HandleFunc("/api/clients", handleClients)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -1138,6 +1139,26 @@ func handleApps(w http.ResponseWriter, r *http.Request) {
 		_ = RestartProxyEngine()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
+}
+
+// GetTetherClients returns the current snapshot of connected Wi-Fi hotspot and USB tethered devices.
+func GetTetherClients() TetherClientsSnapshot {
+	return sys.DiscoverTetherClients(sys.TetherDiscoveryConfig{
+		ProcNetDevPath:   ProcNetDevPath,
+		ProcNetRoutePath: ProcNetRoutePath,
+		ProcNetArpPath:   ProcNetArpPath,
+		SysClassNetDir:   SysClassNetDir,
+		DHCPLeaseGlobs:   DHCPLeaseGlobs,
+		RunCommand:       TetherCmdRunner,
+	})
+}
+
+func handleClients(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, GetTetherClients())
 }
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {

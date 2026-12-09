@@ -27,22 +27,32 @@
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <strong>تنظیمات DNS (تم تیره)</strong><br>
-      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
+      <strong>دستگاه‌های متصل به هات‌اسپات و تتر USB (Clients)</strong><br>
+      <img src="docs/screenshots/dashboard-clients-dark.png" alt="Passwall Android Tethered Clients Tab">
     </td>
     <td align="center" width="50%" valign="top">
-      <strong>تفکیک و تونلینگ برنامه‌ها (Apps)</strong><br>
-      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+      <strong>تنظیمات DNS (تم تیره)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
     </td>
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
+      <strong>تفکیک و تونلینگ برنامه‌ها (Apps)</strong><br>
+      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
       <strong>پشتیبان‌گیری و ویرایش کانفیگ (Config)</strong><br>
       <img src="docs/screenshots/dashboard-config-dark.png" alt="Passwall Android Config Tab">
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%" valign="top">
       <strong>لاگ‌های زمان اجرا (Logs)</strong><br>
       <img src="docs/screenshots/dashboard-logs-dark.png" alt="Passwall Android Logs Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>نمای موبایل در مرورگر اندروید</strong><br>
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
     </td>
   </tr>
   <tr>
@@ -53,12 +63,6 @@
     <td align="center" width="50%" valign="top">
       <strong>قوانین مکانی و مسیریابی ژئو (Geo Rules)</strong><br>
       <img src="docs/screenshots/dashboard-geo-dark.png" alt="Passwall Android Geo Rules Tab">
-    </td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <strong>نمای موبایل در مرورگر اندروید</strong><br>
-      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
     </td>
   </tr>
 </table>
@@ -80,6 +84,7 @@
 - **پنل کنترل تحت وب سبک و پرسرعت (`http://127.0.0.1:9090` یا آی‌پی دستگاه در شبکه محلی):**
   - تغییر حالت‌های مسیریابی (`Rule`، `Global`، `Direct`) بدون ایجاد بن‌بست در اتصال به نودها.
   - تب اختصاصی **تنظیمات DNS**: امکان انتخاب Remote DNS (نظیر `tcp://1.1.1.1` و DoH گوگل)، Direct DNS (نظیر `223.5.5.5`، شکن `10.202.10.202` و لوکال‌هاست) و استراتژی `UseIPv4`.
+  - تب اختصاصی **دستگاه‌های متصل (Clients)**: شناسایی لحظه‌ای کلاینت‌های متصل به **هات‌اسپات وای‌فای** و **تترینگ USB** در اندروید ۶ تا ۱۶+ همراه با نمایش نام دستگاه، آدرس IPv4/IPv6، آدرس MAC، نام اینترفیس و وضعیت اتصال.
   - تب اختصاصی **قوانین مکانی (Geo Rules)**: تغییر وضعیت عبور مستقیم ایران و چین، مسدودسازی تبلیغات (`geosite:category-ads-all`)، افزودن لیست‌های شخصی دامنه‌ها و آی‌پی‌های بای‌پس/پروکسی/بلاک، و آپدیت پایگاه داده `geoip.dat` و `geosite.dat` با یک کلیک.
   - پشتیبانی از پروتکل‌های اشتراک‌گذاری `vless://` (شامل `reality`, `ws`, `xhttp`, `grpc`, `tls`)، `trojan://`، `vmess://`، `ss://`، `hysteria2://` / `hy2://` و کانفیگ‌های **WireGuard** (`wireguard://`، `wg://`، فایل `.conf` و Xray JSON).
   - پشتیبانی از **چندین سابسکریپشن هم‌زمان** (متنی، Base64، WireGuard یا Xray JSON) با فعال/غیرفعال‌سازی مجزا، دریافت مستقیم از WAN (`SO_MARK 0x02000000`)، آپدیت خودکار و حفظ نود فعال پس از آپدیت سابسکریپشن (بدون پرش خودکار به نود اول).
@@ -161,6 +166,14 @@
   - دکمه **Ping All** همه سرورها را تست می‌کند.
   - دکمه **Fastest** سریع‌ترین سرور سالم را یافته و فوراً به آن متصل می‌شود.
   - دکمه **Use** کانفیگ دلخواه را به سرور پیش‌فرض فعال تبدیل می‌کند.
+
+---
+
+### ۴ب. مشاهده دستگاه‌های متصل به هات‌اسپات و USB (تب `Clients`)
+مشاهده زنده تمامی دستگاه‌های متصل به **هات‌اسپات وای‌فای** و **تترینگ USB** در اندروید ۶ تا ۱۶+:
+- **آمار کلی و اینترفیس‌های فعال:** نمایش تعداد کل کلاینت‌ها، تعداد کاربران هات‌اسپات و تتر USB به همراه تگ اینترفیس‌های فعال (`ap0`، `swlan0`، `rndis0`، `ncm0`، `wlan*` و غیره) بدون نمایش اینترفیس شبکه بالادستی (WAN).
+- **تشخیص چندلایه:** ترکیب هم‌زمان `/proc/net/arp`، `ip neigh`، دیتابیس‌های DHCP (هم‌زمان نسخه‌های قدیمی و APEX اندروید ۱۱+)، `iw dev` و `hostapd_cli` جهت نمایش نام هاست، آدرس IPv4/IPv6، آدرس MAC، وضعیت همسایه و منبع کشف.
+- **فیلتر و جستجو:** فیلتر سریع بر اساس `All`، `Hotspot` یا `USB`، جستجو بر اساس نام دستگاه، IP یا MAC و کپی سریع آدرس IP.
 
 ---
 
@@ -255,6 +268,7 @@ MOD_VERSION=v1.2.7 MOD_VERSION_CODE=127 GEO_SOURCE=fdeghy ./build.sh
 
 ```bash
 su -c passwall status        # مشاهده وضعیت سرویس و پورت‌ها
+su -c passwall clients       # مشاهده دستگاه‌های متصل به هات‌اسپات و تتر USB
 su -c passwall stop          # متوقف کردن سرویس و پاکسازی فایروال
 su -c passwall start         # اجرای سرویس پروکسی
 su -c passwall reset-config            # بازنشانی کانفیگ پایه به حالت پیش‌فرض

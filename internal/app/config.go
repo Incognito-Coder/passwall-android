@@ -14,20 +14,23 @@ import (
 
 // Domain type aliases re-exported for callers within package app.
 type (
-	SubProfile         = domain.SubProfile
-	NodeProfile        = domain.NodeProfile
-	DNSConfig          = domain.DNSConfig
-	GeoPreset          = domain.GeoPreset
-	GeoConfig          = domain.GeoConfig
-	GeoAssetFile       = domain.GeoAssetFile
-	GeoAssetsStatus    = domain.GeoAssetsStatus
-	PanelState         = domain.PanelState
-	BackupBundle       = domain.BackupBundle
-	NodeEditRequest    = domain.NodeEditRequest
-	TargetStatus       = domain.TargetStatus
-	ConnectivityStatus = domain.ConnectivityStatus
-	AndroidApp         = domain.AndroidApp
-	TrafficStats       = domain.TrafficStats
+	SubProfile            = domain.SubProfile
+	NodeProfile           = domain.NodeProfile
+	DNSConfig             = domain.DNSConfig
+	GeoPreset             = domain.GeoPreset
+	GeoConfig             = domain.GeoConfig
+	GeoAssetFile          = domain.GeoAssetFile
+	GeoAssetsStatus       = domain.GeoAssetsStatus
+	PanelState            = domain.PanelState
+	BackupBundle          = domain.BackupBundle
+	NodeEditRequest       = domain.NodeEditRequest
+	TargetStatus          = domain.TargetStatus
+	ConnectivityStatus    = domain.ConnectivityStatus
+	AndroidApp            = domain.AndroidApp
+	TrafficStats          = domain.TrafficStats
+	TetherInterface       = domain.TetherInterface
+	TetherClient          = domain.TetherClient
+	TetherClientsSnapshot = domain.TetherClientsSnapshot
 )
 
 // Build-time and runtime filesystem paths (overridden via main ldflags and tests).
@@ -43,6 +46,14 @@ var (
 	PackagesFile     = "/data/system/packages.list"
 	ProcNetDevPath   = "/proc/net/dev"
 	ProcNetRoutePath = "/proc/net/route"
+	ProcNetArpPath   = "/proc/net/arp"
+	SysClassNetDir   = "/sys/class/net"
+	DHCPLeaseGlobs   = []string{
+		"/data/misc/dhcp/*lease*",
+		"/data/misc/apexdata/com.android.tethering/misc/*lease*",
+		"/data/misc/apexdata/com.android.tethering/*/*lease*",
+		"/data/vendor/dhcp/*lease*",
+	}
 	WebListenAddr    = "0.0.0.0:9090"
 	AppVersion       = "v1.2.7"
 	DefaultGeoSource = "chocolate4u"
@@ -54,8 +65,9 @@ var (
 
 // LogSink writes capped application logs, and TrafficMonitor tracks live WAN traffic stats.
 var (
-	LogSink        = sys.NewCappedLogWriter(LogFile)
-	TrafficMonitor = sys.NewTrafficMonitor()
+	LogSink         = sys.NewCappedLogWriter(LogFile)
+	TrafficMonitor  = sys.NewTrafficMonitor()
+	TetherCmdRunner sys.TetherCommandRunner
 
 	stateMu      sync.Mutex
 	engineMu     sync.Mutex
