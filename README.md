@@ -7,6 +7,57 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 > **Project Origin & Disclaimer:**  
 > The name and concept of this project were inspired by OpenWrt's **Passwall** transparent proxy tool. However, this project is completely separate and independent from OpenWrt Passwall's source code—it was designed, engineered, and written from scratch in Go specifically for Android, Magisk, and KernelSU environments.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>Status &amp; Live Telemetry (Dark)</strong><br>
+      <img src="docs/screenshots/dashboard-status-dark.png" alt="Passwall Android Status Tab Dark Theme">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>DNS &amp; Query Strategy (Light Theme)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-light.png" alt="Passwall Android DNS Tab Light Theme">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>DNS Configuration (Dark)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>Per-App Split Tunneling (Apps)</strong><br>
+      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>Backup &amp; Base Config (Config)</strong><br>
+      <img src="docs/screenshots/dashboard-config-dark.png" alt="Passwall Android Config Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>Runtime Logs</strong><br>
+      <img src="docs/screenshots/dashboard-logs-dark.png" alt="Passwall Android Logs Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>Nodes &amp; Multi-Subscription Manager</strong><br>
+      <img src="docs/screenshots/dashboard-nodes-dark.png" alt="Passwall Android Nodes and Subscriptions Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>Geo Rules &amp; Routing Policy</strong><br>
+      <img src="docs/screenshots/dashboard-geo-dark.png" alt="Passwall Android Geo Rules Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>Mobile Browser View (390px)</strong><br>
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 - **System-Wide & Hotspot/NAT Transparent Proxy:** Captures local apps (`OUTPUT`) and Wi-Fi hotspot / USB tethering clients (`PREROUTING`) across all interfaces (`wlan0`, `ap0`, `swlan0`, `rndis0`). Features multi-interface `rp_filter=0` mitigation, `route_localnet=1`, tethering NAT masquerading, and forward chain acceptance so connected devices never get "no internet".

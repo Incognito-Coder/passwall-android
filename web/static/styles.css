@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 
@@ -75,6 +76,7 @@
 }
 
 html[data-theme="light"] {
+  color-scheme: light;
   --bg-canvas: #f2f3f5;
   --bg-canvas-glow: radial-gradient(960px 300px at 50% -140px, rgba(0, 0, 0, 0.03), transparent);
   --bg-surface: #ffffff;

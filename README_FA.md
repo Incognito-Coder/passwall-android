@@ -11,6 +11,61 @@
 
 ---
 
+## تصاویر محیط پنل وب (دمو)
+
+<div dir="ltr" align="center">
+<table>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>وضعیت سرویس و ترافیک زنده (تم تیره)</strong><br>
+      <img src="docs/screenshots/dashboard-status-dark.png" alt="Passwall Android Status Tab Dark Theme">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>تنظیمات DNS و استراتژی استعلام (تم روشن)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-light.png" alt="Passwall Android DNS Tab Light Theme">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>تنظیمات DNS (تم تیره)</strong><br>
+      <img src="docs/screenshots/dashboard-dns-dark.png" alt="Passwall Android DNS Tab Dark Theme">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>تفکیک و تونلینگ برنامه‌ها (Apps)</strong><br>
+      <img src="docs/screenshots/dashboard-apps-dark.png" alt="Passwall Android Apps Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>پشتیبان‌گیری و ویرایش کانفیگ (Config)</strong><br>
+      <img src="docs/screenshots/dashboard-config-dark.png" alt="Passwall Android Config Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>لاگ‌های زمان اجرا (Logs)</strong><br>
+      <img src="docs/screenshots/dashboard-logs-dark.png" alt="Passwall Android Logs Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%" valign="top">
+      <strong>مدیریت سرورها و چندین سابسکریپشن</strong><br>
+      <img src="docs/screenshots/dashboard-nodes-dark.png" alt="Passwall Android Nodes and Subscriptions Tab">
+    </td>
+    <td align="center" width="50%" valign="top">
+      <strong>قوانین مکانی و مسیریابی ژئو (Geo Rules)</strong><br>
+      <img src="docs/screenshots/dashboard-geo-dark.png" alt="Passwall Android Geo Rules Tab">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>نمای موبایل در مرورگر اندروید</strong><br>
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
+    </td>
+  </tr>
+</table>
+</div>
+
+---
+
 ## قابلیت‌های کلیدی
 
 - **پروکسی شفاف کل سیستم و هات‌اسپات (NAT):** هدایت ترافیک تمامی اپلیکیشن‌های محلی دستگاه (`OUTPUT`) و کاربران متصل به هات‌اسپات و تتر USB (`PREROUTING`) روی تمامی رابط‌های شبکه (`wlan0`, `ap0`, `swlan0`, `rndis0`). مجهز به تنظیم خودکار `rp_filter=0` چند رابطی، `route_localnet=1`، مسکرید NAT و رفع مشکل خطای "No Internet" در دستگاه‌های متصل.
