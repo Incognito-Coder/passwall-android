@@ -367,6 +367,120 @@ type GeoAssetsStatus struct {
 	GeoSite  GeoAssetFile `json:"geosite"`
 }
 
+// DelayConfig configures daemon watchdog behavior, startup delay, and automatic stop/start/restart schedules.
+type DelayConfig struct {
+	StartDaemon         *bool  `json:"start_daemon,omitempty"`
+	StartDelay          int    `json:"start_delay"`
+	StopWeekMode        string `json:"stop_week_mode,omitempty"`
+	StopTimeMode        string `json:"stop_time_mode,omitempty"`
+	StartWeekMode       string `json:"start_week_mode,omitempty"`
+	StartTimeMode       string `json:"start_time_mode,omitempty"`
+	RestartWeekMode     string `json:"restart_week_mode,omitempty"`
+	RestartTimeMode     string `json:"restart_time_mode,omitempty"`
+	RestartIntervalHour int    `json:"restart_interval_mode,omitempty"`
+}
+
+// IsStartDaemon reports whether Open and close Daemon (watchdog / crash restart) is enabled (defaults to true).
+func (d DelayConfig) IsStartDaemon() bool {
+	if d.StartDaemon == nil {
+		return true
+	}
+	return *d.StartDaemon
+}
+
+// EffectiveRestartIntervalHours returns the valid restart loop interval in hours (1..24, default 2).
+func (d DelayConfig) EffectiveRestartIntervalHours() int {
+	if d.RestartIntervalHour < 1 || d.RestartIntervalHour > 24 {
+		return 2
+	}
+	return d.RestartIntervalHour
+}
+
+// NormalizeDelayWeekMode validates a schedule week mode ("", "0"-"7", and optionally "8" for loop mode).
+func NormalizeDelayWeekMode(raw string, allowLoop bool) (string, bool) {
+	v := strings.TrimSpace(raw)
+	switch v {
+	case "", "0", "1", "2", "3", "4", "5", "6", "7":
+		return v, true
+	case "8":
+		if allowLoop {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// NormalizeScheduleTime validates and normalizes H:MM / HH:MM schedule clock strings (defaulting empty to "0:00").
+func NormalizeScheduleTime(raw string) (string, int, int, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "0:00", 0, 0, true
+	}
+	parts := strings.Split(v, ":")
+	if len(parts) != 2 {
+		return "0:00", 0, 0, false
+	}
+	h, errH := parseBoundedInt(parts[0], 0, 23)
+	m, errM := parseBoundedInt(parts[1], 0, 59)
+	if !errH || !errM {
+		return "0:00", 0, 0, false
+	}
+	return fmt.Sprintf("%d:%02d", h, m), h, m, true
+}
+
+func parseBoundedInt(s string, min, max int) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 3 {
+		return 0, false
+	}
+	val := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		val = val*10 + int(s[i]-'0')
+	}
+	if val < min || val > max {
+		return 0, false
+	}
+	return val, true
+}
+
+// SanitizeDelayConfig normalizes DelayConfig fields, applying Passwall-safe defaults where omitted or invalid.
+func SanitizeDelayConfig(d *DelayConfig) {
+	if d == nil {
+		return
+	}
+	if d.StartDaemon == nil {
+		bTrue := true
+		d.StartDaemon = &bTrue
+	}
+	if d.StartDelay < 0 {
+		d.StartDelay = 0
+	} else if d.StartDelay > 86400 {
+		d.StartDelay = 86400
+	}
+	if m, ok := NormalizeDelayWeekMode(d.StopWeekMode, false); ok {
+		d.StopWeekMode = m
+	} else {
+		d.StopWeekMode = ""
+	}
+	if m, ok := NormalizeDelayWeekMode(d.StartWeekMode, false); ok {
+		d.StartWeekMode = m
+	} else {
+		d.StartWeekMode = ""
+	}
+	if m, ok := NormalizeDelayWeekMode(d.RestartWeekMode, true); ok {
+		d.RestartWeekMode = m
+	} else {
+		d.RestartWeekMode = ""
+	}
+	d.StopTimeMode, _, _, _ = NormalizeScheduleTime(d.StopTimeMode)
+	d.StartTimeMode, _, _, _ = NormalizeScheduleTime(d.StartTimeMode)
+	d.RestartTimeMode, _, _, _ = NormalizeScheduleTime(d.RestartTimeMode)
+	d.RestartIntervalHour = d.EffectiveRestartIntervalHours()
+}
+
 // PanelState holds all persisted daemon, routing, subscription, DNS, geo, and node state.
 type PanelState struct {
 	ProxyMode          string        `json:"proxy_mode"` // "rule", "global", "direct"
@@ -382,6 +496,7 @@ type PanelState struct {
 	AllowInsecureVless bool          `json:"allow_insecure_vless"` // Ignore Xray VLESS without TLS/encryption error via local bridge
 	DNS                DNSConfig     `json:"dns"`
 	Geo                GeoConfig     `json:"geo"`
+	Delay              DelayConfig   `json:"delay"`
 	Nodes              []NodeProfile `json:"nodes"`
 }
 

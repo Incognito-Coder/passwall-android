@@ -115,6 +115,7 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/apps", handleApps)
 	mux.HandleFunc("/api/clients", handleClients)
 	mux.HandleFunc("/api/clients/flush", handleClientsFlush)
+	mux.HandleFunc("/api/settings/delay", handleDelaySettings)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -163,6 +164,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"vless_insecure_needed": protocol.ActiveNodeNeedsVlessSecurityBypass(st),
 		"dns":                   st.DNS,
 		"geo":                   st.Geo,
+		"delay":                 st.Delay,
 		"module_version":        GetModuleVersion(),
 		"xray_version":          GetXrayVersion(),
 		"nodes":                 st.Nodes,
@@ -1185,6 +1187,78 @@ func handleClientsFlush(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[passwall-droid] flushed not-connected tether clients (removed=%d, neighbors=%d, leases=%d, remaining=%d)",
 		res.RemovedCount, res.FlushedNeighbors, res.FlushedLeases, res.Snapshot.TotalCount)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func handleDelaySettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st := LoadState()
+		writeJSON(w, http.StatusOK, st.Delay)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req DelayConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.StartDelay < 0 || req.StartDelay > 86400 {
+		writeJSONError(w, http.StatusBadRequest, "start_delay must be between 0 and 86400 seconds")
+		return
+	}
+	if _, ok := domain.NormalizeDelayWeekMode(req.StopWeekMode, false); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid stop_week_mode")
+		return
+	}
+	if _, ok := domain.NormalizeDelayWeekMode(req.StartWeekMode, false); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid start_week_mode")
+		return
+	}
+	if _, ok := domain.NormalizeDelayWeekMode(req.RestartWeekMode, true); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid restart_week_mode")
+		return
+	}
+	if _, _, _, ok := domain.NormalizeScheduleTime(req.StopTimeMode); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid stop_time_mode (expected H:MM)")
+		return
+	}
+	if _, _, _, ok := domain.NormalizeScheduleTime(req.StartTimeMode); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid start_time_mode (expected H:MM)")
+		return
+	}
+	if _, _, _, ok := domain.NormalizeScheduleTime(req.RestartTimeMode); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid restart_time_mode (expected H:MM)")
+		return
+	}
+	if req.RestartWeekMode == "8" && (req.RestartIntervalHour < 1 || req.RestartIntervalHour > 24) {
+		writeJSONError(w, http.StatusBadRequest, "restart_interval_mode must be between 1 and 24 hours")
+		return
+	}
+
+	st := LoadState()
+	if req.StartDaemon == nil {
+		prev := st.Delay.IsStartDaemon()
+		req.StartDaemon = &prev
+	}
+	if req.RestartIntervalHour == 0 {
+		req.RestartIntervalHour = st.Delay.EffectiveRestartIntervalHours()
+	}
+	domain.SanitizeDelayConfig(&req)
+	st.Delay = req
+	if err := SaveState(st); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	DefaultDelayScheduler.ResetBaseline(time.Now())
+	log.Printf("[passwall-droid] updated delay settings (start_daemon=%v start_delay=%ds stop=%s@%s start=%s@%s restart=%s@%s/%dh)",
+		st.Delay.IsStartDaemon(), st.Delay.StartDelay,
+		st.Delay.StopWeekMode, st.Delay.StopTimeMode,
+		st.Delay.StartWeekMode, st.Delay.StartTimeMode,
+		st.Delay.RestartWeekMode, st.Delay.RestartTimeMode, st.Delay.RestartIntervalHour)
+	writeJSON(w, http.StatusOK, st.Delay)
 }
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {

@@ -238,12 +238,17 @@ func Run(args []string) {
 	StartWebDashboard()
 	go WatchdogLoop()
 	go SubscriptionAutoUpdater()
+	go DelaySchedulerLoop()
 
-	if err := StartProxyEngine(); err != nil {
-		log.Printf("[passwall-droid] initial proxy start warning: %v (WebUI active at http://%s)", err, WebListenAddr)
+	sigCh := sys.NotifySignals()
+	st := LoadState()
+	if st.Delay.StartDelay <= 0 || WaitStartupDelay(st.Delay.StartDelay, sigCh) {
+		if err := StartProxyEngine(); err != nil {
+			log.Printf("[passwall-droid] initial proxy start warning: %v (WebUI active at http://%s)", err, WebListenAddr)
+		}
 	}
 
-	<-sys.NotifySignals()
+	<-sigCh
 	StopProxyEngine()
 	log.Println("[passwall-droid] daemon shutdown complete")
 }

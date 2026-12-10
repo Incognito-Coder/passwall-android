@@ -96,6 +96,7 @@
       <div class="tab" id="t-geo" onclick="showTab('geo')">Geo Rules</div>
       <div class="tab" id="t-apps" onclick="showTab('apps')">Apps</div>
       <div class="tab" id="t-config" onclick="showTab('config')">Config</div>
+      <div class="tab" id="t-settings" onclick="showTab('settings')">Settings</div>
       <div class="tab" id="t-logs" onclick="showTab('logs')">Logs</div>
     </div>
 
@@ -546,6 +547,98 @@
         <button type="button" onclick="loadConfig()">Reload</button>
         <button class="btn-red" type="button" onclick="resetConfig()">Reset to Default</button>
       </div>
+    </div>
+
+    <div id="p-settings" class="card hidden">
+      <div class="panel-heading">Delay Settings</div>
+      <div class="meta">Configure daemon watchdog monitoring, startup boot delay, and automatic stop/start/restart schedules.</div>
+
+      <label class="toggle-row mb-12">
+        <span class="toggle-copy">
+          <b>Open and close Daemon</b>
+          <span class="node-sub-prose">Keep background watchdog active to restore flushed netfilter rules and automatically restart Xray if it exits unexpectedly.</span>
+        </span>
+        <span class="switch">
+          <input id="delayStartDaemonChk" type="checkbox" checked>
+          <span class="slider"></span>
+        </span>
+      </label>
+
+      <div class="section-box">
+        <div class="field-lbl">Delay Start</div>
+        <input id="delayStartInput" type="number" min="0" max="86400" step="1" value="0" placeholder="60" style="margin-bottom:4px">
+        <div class="node-sub-prose mb-10" style="margin-top:0">Units:seconds (0 disables extra boot delay)</div>
+
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">stop automatically mode</div>
+            <select id="delayStopWeekSel" onchange="syncDelaySettingsVisibility()">
+              <option value="">Disable</option>
+              <option value="7">Every day</option>
+              <option value="1">Every Monday</option>
+              <option value="2">Every Tuesday</option>
+              <option value="3">Every Wednesday</option>
+              <option value="4">Every Thursday</option>
+              <option value="5">Every Friday</option>
+              <option value="6">Every Saturday</option>
+              <option value="0">Every Sunday</option>
+            </select>
+          </div>
+          <div id="delayStopTimeRow" class="hidden">
+            <div class="field-lbl">stop Time</div>
+            <select id="delayStopTimeSel"></select>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">start automatically mode</div>
+            <select id="delayStartWeekSel" onchange="syncDelaySettingsVisibility()">
+              <option value="">Disable</option>
+              <option value="7">Every day</option>
+              <option value="1">Every Monday</option>
+              <option value="2">Every Tuesday</option>
+              <option value="3">Every Wednesday</option>
+              <option value="4">Every Thursday</option>
+              <option value="5">Every Friday</option>
+              <option value="6">Every Saturday</option>
+              <option value="0">Every Sunday</option>
+            </select>
+          </div>
+          <div id="delayStartTimeRow" class="hidden">
+            <div class="field-lbl">start Time</div>
+            <select id="delayStartTimeSel"></select>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">restart automatically mode</div>
+            <select id="delayRestartWeekSel" onchange="syncDelaySettingsVisibility()">
+              <option value="">Disable</option>
+              <option value="8">Loop Mode</option>
+              <option value="7">Every day</option>
+              <option value="1">Every Monday</option>
+              <option value="2">Every Tuesday</option>
+              <option value="3">Every Wednesday</option>
+              <option value="4">Every Thursday</option>
+              <option value="5">Every Friday</option>
+              <option value="6">Every Saturday</option>
+              <option value="0">Every Sunday</option>
+            </select>
+          </div>
+          <div id="delayRestartTimeRow" class="hidden">
+            <div class="field-lbl">restart Time</div>
+            <select id="delayRestartTimeSel"></select>
+          </div>
+          <div id="delayRestartIntervalRow" class="hidden">
+            <div class="field-lbl">restart Interval(Hour)</div>
+            <select id="delayRestartIntervalSel"></select>
+          </div>
+        </div>
+      </div>
+
+      <button id="btnSaveDelaySettings" class="btn-green btn-full" type="button" onclick="saveDelaySettings()">Save &amp; Apply Settings</button>
     </div>
 
     <div id="p-logs" class="card hidden">

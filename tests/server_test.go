@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"passwall-droid/internal/app"
 	"passwall-droid/internal/domain"
@@ -761,4 +762,153 @@ func TestWebDashboardEmbeddedAndServed(t *testing.T) {
 			t.Errorf("GET %s body mismatch against embedded asset", tc.route)
 		}
 	}
+}
+
+func TestDelaySettingsAPIValidationSchedulerAndUI(t *testing.T) {
+	setupIsolatedTestEnv(t)
+	mux := app.BuildWebMux()
+
+	// 1. Default GET /api/settings/delay and /api/status delay defaults
+	rrGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrGet, httptest.NewRequest(http.MethodGet, "/api/settings/delay", nil))
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET /api/settings/delay, got %d: %s", rrGet.Code, rrGet.Body.String())
+	}
+	var defCfg domain.DelayConfig
+	if err := json.Unmarshal(rrGet.Body.Bytes(), &defCfg); err != nil {
+		t.Fatalf("unmarshal default delay config: %v", err)
+	}
+	if !defCfg.IsStartDaemon() || defCfg.StartDelay != 0 || defCfg.RestartIntervalHour != 2 {
+		t.Fatalf("unexpected default DelayConfig: %+v", defCfg)
+	}
+
+	rrStatus := httptest.NewRecorder()
+	mux.ServeHTTP(rrStatus, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rrStatus.Code != http.StatusOK {
+		t.Fatalf("GET /api/status failed: %d", rrStatus.Code)
+	}
+	var statusBody map[string]interface{}
+	_ = json.Unmarshal(rrStatus.Body.Bytes(), &statusBody)
+	if statusBody["delay"] == nil {
+		t.Fatalf("expected /api/status to include delay field, got %v", statusBody)
+	}
+
+	// 2. Reject invalid inputs cleanly with 400
+	badPayloads := []string{
+		`{"start_delay":-1}`,
+		`{"stop_week_mode":"8"}`,
+		`{"start_week_mode":"9"}`,
+		`{"restart_week_mode":"bad"}`,
+		`{"stop_week_mode":"7","stop_time_mode":"25:00"}`,
+		`{"restart_week_mode":"8","restart_interval_mode":30}`,
+	}
+	for _, body := range badPayloads {
+		rrBad := httptest.NewRecorder()
+		mux.ServeHTTP(rrBad, httptest.NewRequest(http.MethodPost, "/api/settings/delay", strings.NewReader(body)))
+		if rrBad.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 for payload %s, got %d: %s", body, rrBad.Code, rrBad.Body.String())
+		}
+	}
+
+	// 3. Valid POST persists state and survives backup/restore
+	validPayload := `{
+		"start_daemon": false,
+		"start_delay": 60,
+		"stop_week_mode": "7",
+		"stop_time_mode": "02:30",
+		"start_week_mode": "1",
+		"start_time_mode": "7:00",
+		"restart_week_mode": "8",
+		"restart_time_mode": "0:00",
+		"restart_interval_mode": 4
+	}`
+	rrPost := httptest.NewRecorder()
+	mux.ServeHTTP(rrPost, httptest.NewRequest(http.MethodPost, "/api/settings/delay", strings.NewReader(validPayload)))
+	if rrPost.Code != http.StatusOK {
+		t.Fatalf("POST /api/settings/delay failed: %d: %s", rrPost.Code, rrPost.Body.String())
+	}
+	st := app.LoadState()
+	if st.Delay.IsStartDaemon() || st.Delay.StartDelay != 60 ||
+		st.Delay.StopWeekMode != "7" || st.Delay.StopTimeMode != "2:30" ||
+		st.Delay.StartWeekMode != "1" || st.Delay.StartTimeMode != "7:00" ||
+		st.Delay.RestartWeekMode != "8" || st.Delay.RestartIntervalHour != 4 {
+		t.Fatalf("unexpected persisted DelayConfig: %+v", st.Delay)
+	}
+
+	bundle, err := app.CreateBackupBundle()
+	if err != nil {
+		t.Fatalf("CreateBackupBundle failed: %v", err)
+	}
+	_ = os.Remove(app.StateFile)
+	_ = os.Remove(app.PersistStateFile)
+	app.InvalidateStateCache()
+	restored, _, err := app.RestoreBackupBundle(bundle)
+	if err != nil {
+		t.Fatalf("RestoreBackupBundle failed: %v", err)
+	}
+	if restored.Delay.StartDelay != 60 || restored.Delay.IsStartDaemon() || restored.Delay.RestartIntervalHour != 4 {
+		t.Fatalf("DelayConfig lost across backup/restore: %+v", restored.Delay)
+	}
+
+	// 4. Verify DelayScheduler day/time + loop triggers + single-fire per minute
+	sched := app.NewDelayScheduler()
+	cfg := st.Delay
+	mon230 := time.Date(2026, 12, 7, 2, 30, 10, 0, time.Local) // Monday 02:30
+	if got := sched.Evaluate(cfg, mon230); len(got) != 1 || got[0] != "stop" {
+		t.Fatalf("expected [stop] at Monday 02:30, got %v", got)
+	}
+	if got := sched.Evaluate(cfg, mon230.Add(30*time.Second)); len(got) != 0 {
+		t.Fatalf("expected duplicate trigger in same minute to be skipped, got %v", got)
+	}
+	mon700 := time.Date(2026, 12, 7, 7, 0, 5, 0, time.Local) // Monday 07:00 -> start fires + loop (+4h30m >= 4h!)
+	gotMon7 := sched.Evaluate(cfg, mon700)
+	if len(gotMon7) != 2 || gotMon7[0] != "start" || gotMon7[1] != "restart" {
+		t.Fatalf("expected [start restart] at Monday 07:00 (+4.5h), got %v", gotMon7)
+	}
+	tue700 := time.Date(2026, 12, 8, 7, 0, 5, 0, time.Local) // Tuesday 07:00 -> Monday-only start must NOT fire, loop (+24h >= 4h) fires restart
+	gotTue7 := sched.Evaluate(cfg, tue700)
+	if len(gotTue7) != 1 || gotTue7[0] != "restart" {
+		t.Fatalf("expected only [restart] on Tuesday 07:00, got %v", gotTue7)
+	}
+
+	// 5. Verify startup delay can be cancelled cleanly by StopProxyEngine without waiting
+	sigCh := make(chan os.Signal, 1)
+	doneWait := make(chan bool, 1)
+	go func() {
+		doneWait <- app.WaitStartupDelay(10, sigCh)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	app.StopProxyEngine()
+	select {
+	case res := <-doneWait:
+		if res {
+			t.Fatalf("expected WaitStartupDelay cancelled by StopProxyEngine to return false")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("WaitStartupDelay did not cancel promptly")
+	}
+
+	// 6. Verify Settings tab HTML & JS markers
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`id="t-settings" onclick="showTab('settings')">Settings</div>`,
+		`id="p-settings" class="card hidden"`,
+		`Delay Settings`,
+		`id="delayStartDaemonChk"`,
+		`id="delayStartInput"`,
+		`id="delayStopWeekSel"`,
+		`id="delayStopTimeSel"`,
+		`id="delayStartWeekSel"`,
+		`id="delayStartTimeSel"`,
+		`id="delayRestartWeekSel"`,
+		`id="delayRestartTimeSel"`,
+		`id="delayRestartIntervalSel"`,
+		`id="btnSaveDelaySettings"`,
+	})
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
+		`name === "settings"`,
+		`function loadSettings()`,
+		`function saveDelaySettings()`,
+		`function syncDelaySettingsVisibility()`,
+		`/api/settings/delay`,
+	})
 }

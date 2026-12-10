@@ -19,6 +19,7 @@ type (
 	DNSConfig             = domain.DNSConfig
 	GeoPreset             = domain.GeoPreset
 	GeoConfig             = domain.GeoConfig
+	DelayConfig           = domain.DelayConfig
 	GeoAssetFile          = domain.GeoAssetFile
 	GeoAssetsStatus       = domain.GeoAssetsStatus
 	PanelState            = domain.PanelState

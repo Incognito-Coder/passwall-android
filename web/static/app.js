@@ -8,6 +8,7 @@ var flushingClients = false;
 var selectedUIDMap = {};
 var subInitialized = false;
 var dnsInitialized = false;
+var settingsInitialized = false;
 var checkingConn = false;
 var connCheckedOnce = false;
 var currentEditTab = "visual";
@@ -30,7 +31,7 @@ function showMsg(txt) {
 }
 
 function showTab(name) {
-  var tabs = ["status", "nodes", "clients", "dns", "geo", "apps", "config", "logs"];
+  var tabs = ["status", "nodes", "clients", "dns", "geo", "apps", "config", "settings", "logs"];
   for (var i = 0; i < tabs.length; i++) {
     var t = tabs[i];
     var tabEl = document.getElementById("t-" + t);
@@ -49,6 +50,7 @@ function showTab(name) {
   if (name === "geo") { loadGeo(); }
   if (name === "apps") { loadApps(); }
   if (name === "config") { loadConfig(); }
+  if (name === "settings") { loadSettings(); }
   if (name === "logs") { loadLogs(); }
   schedulePoll();
 }
@@ -539,6 +541,10 @@ function refreshStatus() {
     if (!dnsInitialized && d.dns) {
       applyDNSUI(d.dns);
       dnsInitialized = true;
+    }
+    if (!settingsInitialized && d.delay) {
+      applyDelaySettingsUI(d.delay);
+      settingsInitialized = true;
     }
     cachedSubs = d.subscriptions || [];
     renderSubs(cachedSubs);
@@ -1980,7 +1986,281 @@ function toggleTheme() {
     document.documentElement.removeAttribute("data-theme");
   }
   try { localStorage.setItem("pw_theme", next); } catch (e) { }
-  applyThemeUI();
+  var delayOptionsPopulated = false;
+function populateDelaySelectOptions() {
+  if (delayOptionsPopulated) return;
+  delayOptionsPopulated = true;
+  var timeIds = ["delayStopTimeSel", "delayStartTimeSel", "delayRestartTimeSel"];
+  for (var ti = 0; ti < timeIds.length; ti++) {
+    var sel = document.getElementById(timeIds[ti]);
+    if (!sel) continue;
+    sel.innerHTML = "";
+    for (var h = 0; h < 24; h++) {
+      var opt = document.createElement("option");
+      opt.value = h + ":00";
+      opt.text = h + ":00";
+      sel.appendChild(opt);
+    }
+  }
+  var intSel = document.getElementById("delayRestartIntervalSel");
+  if (intSel) {
+    intSel.innerHTML = "";
+    for (var ih = 1; ih <= 24; ih++) {
+      var iopt = document.createElement("option");
+      iopt.value = String(ih);
+      iopt.text = ih + " Hour";
+      intSel.appendChild(iopt);
+    }
+    intSel.value = "2";
+  }
+}
+
+function setDelayTimeSelectValue(id, val) {
+  var sel = document.getElementById(id);
+  if (!sel) return;
+  var target = val || "0:00";
+  var found = false;
+  for (var i = 0; i < sel.options.length; i++) {
+    if (sel.options[i].value === target) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    var opt = document.createElement("option");
+    opt.value = target;
+    opt.text = target;
+    sel.appendChild(opt);
+  }
+  sel.value = target;
+}
+
+function syncDelaySettingsVisibility() {
+  var stopW = document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "";
+  var startW = document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "";
+  var restW = document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "";
+
+  var stopRow = document.getElementById("delayStopTimeRow");
+  if (stopRow) stopRow.className = (stopW !== "") ? "" : "hidden";
+
+  var startRow = document.getElementById("delayStartTimeRow");
+  if (startRow) startRow.className = (startW !== "") ? "" : "hidden";
+
+  var restTimeRow = document.getElementById("delayRestartTimeRow");
+  if (restTimeRow) restTimeRow.className = (restW !== "" && restW !== "8") ? "" : "hidden";
+
+  var restIntRow = document.getElementById("delayRestartIntervalRow");
+  if (restIntRow) restIntRow.className = (restW === "8") ? "" : "hidden";
+}
+
+function applyDelaySettingsUI(d) {
+  populateDelaySelectOptions();
+  if (!d) d = {};
+  var daemonChk = document.getElementById("delayStartDaemonChk");
+  if (daemonChk) daemonChk.checked = (d.start_daemon !== false);
+  var delayInput = document.getElementById("delayStartInput");
+  if (delayInput) delayInput.value = String(typeof d.start_delay === "number" ? d.start_delay : 0);
+
+  var stopWeek = document.getElementById("delayStopWeekSel");
+  if (stopWeek) stopWeek.value = d.stop_week_mode || "";
+  setDelayTimeSelectValue("delayStopTimeSel", d.stop_time_mode || "0:00");
+
+  var startWeek = document.getElementById("delayStartWeekSel");
+  if (startWeek) startWeek.value = d.start_week_mode || "";
+  setDelayTimeSelectValue("delayStartTimeSel", d.start_time_mode || "0:00");
+
+  var restWeek = document.getElementById("delayRestartWeekSel");
+  if (restWeek) restWeek.value = d.restart_week_mode || "";
+  setDelayTimeSelectValue("delayRestartTimeSel", d.restart_time_mode || "0:00");
+
+  var restInt = document.getElementById("delayRestartIntervalSel");
+  if (restInt) restInt.value = String((d.restart_interval_mode && d.restart_interval_mode >= 1) ? d.restart_interval_mode : 2);
+
+  syncDelaySettingsVisibility();
+}
+
+function loadSettings() {
+  populateDelaySelectOptions();
+  req("GET", "/api/settings/delay", null, function (code, text) {
+    if (code !== 200) return;
+    try {
+      applyDelaySettingsUI(JSON.parse(text));
+      settingsInitialized = true;
+    } catch (e) { }
+  });
+}
+
+function saveDelaySettings() {
+  var rawDelay = document.getElementById("delayStartInput") ? document.getElementById("delayStartInput").value : "0";
+  var startDelay = parseInt(rawDelay, 10);
+  if (isNaN(startDelay) || startDelay < 0 || startDelay > 86400) {
+    showMsg("Delay Start must be between 0 and 86400 seconds.");
+    return;
+  }
+  var payload = {
+    start_daemon: document.getElementById("delayStartDaemonChk") ? document.getElementById("delayStartDaemonChk").checked : true,
+    start_delay: startDelay,
+    stop_week_mode: document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "",
+    stop_time_mode: document.getElementById("delayStopTimeSel") ? document.getElementById("delayStopTimeSel").value : "0:00",
+    start_week_mode: document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "",
+    start_time_mode: document.getElementById("delayStartTimeSel") ? document.getElementById("delayStartTimeSel").value : "0:00",
+    restart_week_mode: document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "",
+    restart_time_mode: document.getElementById("delayRestartTimeSel") ? document.getElementById("delayRestartTimeSel").value : "0:00",
+    restart_interval_mode: parseInt(document.getElementById("delayRestartIntervalSel") ? document.getElementById("delayRestartIntervalSel").value : "2", 10) || 2
+  };
+  showMsg("Saving delay & scheduler settings...");
+  req("POST", "/api/settings/delay", payload, function (code, text) {
+    if (code === 200) {
+      try { applyDelaySettingsUI(JSON.parse(text)); } catch (e) { }
+      settingsInitialized = true;
+      showMsg("Delay & scheduler settings saved.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Settings error: " + (err.error || text));
+    }
+  });
+}
+
+applyThemeUI();
+}
+
+var delayOptionsPopulated = false;
+function populateDelaySelectOptions() {
+  if (delayOptionsPopulated) return;
+  delayOptionsPopulated = true;
+  var timeIds = ["delayStopTimeSel", "delayStartTimeSel", "delayRestartTimeSel"];
+  for (var ti = 0; ti < timeIds.length; ti++) {
+    var sel = document.getElementById(timeIds[ti]);
+    if (!sel) continue;
+    sel.innerHTML = "";
+    for (var h = 0; h < 24; h++) {
+      var opt = document.createElement("option");
+      opt.value = h + ":00";
+      opt.text = h + ":00";
+      sel.appendChild(opt);
+    }
+  }
+  var intSel = document.getElementById("delayRestartIntervalSel");
+  if (intSel) {
+    intSel.innerHTML = "";
+    for (var ih = 1; ih <= 24; ih++) {
+      var iopt = document.createElement("option");
+      iopt.value = String(ih);
+      iopt.text = ih + " Hour";
+      intSel.appendChild(iopt);
+    }
+    intSel.value = "2";
+  }
+}
+
+function setDelayTimeSelectValue(id, val) {
+  var sel = document.getElementById(id);
+  if (!sel) return;
+  var target = val || "0:00";
+  var found = false;
+  for (var i = 0; i < sel.options.length; i++) {
+    if (sel.options[i].value === target) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    var opt = document.createElement("option");
+    opt.value = target;
+    opt.text = target;
+    sel.appendChild(opt);
+  }
+  sel.value = target;
+}
+
+function syncDelaySettingsVisibility() {
+  var stopW = document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "";
+  var startW = document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "";
+  var restW = document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "";
+
+  var stopRow = document.getElementById("delayStopTimeRow");
+  if (stopRow) stopRow.className = (stopW !== "") ? "" : "hidden";
+
+  var startRow = document.getElementById("delayStartTimeRow");
+  if (startRow) startRow.className = (startW !== "") ? "" : "hidden";
+
+  var restTimeRow = document.getElementById("delayRestartTimeRow");
+  if (restTimeRow) restTimeRow.className = (restW !== "" && restW !== "8") ? "" : "hidden";
+
+  var restIntRow = document.getElementById("delayRestartIntervalRow");
+  if (restIntRow) restIntRow.className = (restW === "8") ? "" : "hidden";
+}
+
+function applyDelaySettingsUI(d) {
+  populateDelaySelectOptions();
+  if (!d) d = {};
+  var daemonChk = document.getElementById("delayStartDaemonChk");
+  if (daemonChk) daemonChk.checked = (d.start_daemon !== false);
+  var delayInput = document.getElementById("delayStartInput");
+  if (delayInput) delayInput.value = String(typeof d.start_delay === "number" ? d.start_delay : 0);
+
+  var stopWeek = document.getElementById("delayStopWeekSel");
+  if (stopWeek) stopWeek.value = d.stop_week_mode || "";
+  setDelayTimeSelectValue("delayStopTimeSel", d.stop_time_mode || "0:00");
+
+  var startWeek = document.getElementById("delayStartWeekSel");
+  if (startWeek) startWeek.value = d.start_week_mode || "";
+  setDelayTimeSelectValue("delayStartTimeSel", d.start_time_mode || "0:00");
+
+  var restWeek = document.getElementById("delayRestartWeekSel");
+  if (restWeek) restWeek.value = d.restart_week_mode || "";
+  setDelayTimeSelectValue("delayRestartTimeSel", d.restart_time_mode || "0:00");
+
+  var restInt = document.getElementById("delayRestartIntervalSel");
+  if (restInt) restInt.value = String((d.restart_interval_mode && d.restart_interval_mode >= 1) ? d.restart_interval_mode : 2);
+
+  syncDelaySettingsVisibility();
+}
+
+function loadSettings() {
+  populateDelaySelectOptions();
+  req("GET", "/api/settings/delay", null, function (code, text) {
+    if (code !== 200) return;
+    try {
+      applyDelaySettingsUI(JSON.parse(text));
+      settingsInitialized = true;
+    } catch (e) { }
+  });
+}
+
+function saveDelaySettings() {
+  var rawDelay = document.getElementById("delayStartInput") ? document.getElementById("delayStartInput").value : "0";
+  var startDelay = parseInt(rawDelay, 10);
+  if (isNaN(startDelay) || startDelay < 0 || startDelay > 86400) {
+    showMsg("Delay Start must be between 0 and 86400 seconds.");
+    return;
+  }
+  var payload = {
+    start_daemon: document.getElementById("delayStartDaemonChk") ? document.getElementById("delayStartDaemonChk").checked : true,
+    start_delay: startDelay,
+    stop_week_mode: document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "",
+    stop_time_mode: document.getElementById("delayStopTimeSel") ? document.getElementById("delayStopTimeSel").value : "0:00",
+    start_week_mode: document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "",
+    start_time_mode: document.getElementById("delayStartTimeSel") ? document.getElementById("delayStartTimeSel").value : "0:00",
+    restart_week_mode: document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "",
+    restart_time_mode: document.getElementById("delayRestartTimeSel") ? document.getElementById("delayRestartTimeSel").value : "0:00",
+    restart_interval_mode: parseInt(document.getElementById("delayRestartIntervalSel") ? document.getElementById("delayRestartIntervalSel").value : "2", 10) || 2
+  };
+  showMsg("Saving delay & scheduler settings...");
+  req("POST", "/api/settings/delay", payload, function (code, text) {
+    if (code === 200) {
+      try { applyDelaySettingsUI(JSON.parse(text)); } catch (e) { }
+      settingsInitialized = true;
+      showMsg("Delay & scheduler settings saved.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Settings error: " + (err.error || text));
+    }
+  });
 }
 
 applyThemeUI();

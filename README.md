@@ -212,7 +212,15 @@ Control which Android applications route through Passwall:
 
 ---
 
-### 9. Runtime Logs (`Logs` Tab)
+### 9. Delay & Scheduler Settings (`Settings` Tab)
+Configure OpenWrt Passwall-style daemon automation under the **Settings** tab:
+- **Open and close Daemon:** Enable or disable background watchdog rule/sysctl monitoring and automatic Xray restart on unexpected exits.
+- **Delay Start:** Specify a boot startup delay in seconds (`0` disables extra boot delay) before Passwall automatically launches Xray while keeping the Web UI accessible immediately.
+- **Automatic Stop / Start / Restart Schedules:** Configure daily or weekday schedules (`Every day`, `Every Monday`–`Every Sunday`, plus `Loop Mode` every `1`–`24` hours for automatic restarts) with specific `HH:MM` trigger times.
+
+---
+
+### 10. Runtime Logs (`Logs` Tab)
 - Real-time output from `xray-core` and the `passwall-droid` background daemon.
 - Useful for diagnosing TLS handshake issues, routing decisions, and DNS interception.
 - Tap **Download** to save full runtime logs as timestamped `.log` files to your device.

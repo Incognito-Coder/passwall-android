@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,6 +16,168 @@ import (
 	"passwall-droid/internal/sys"
 	"passwall-droid/internal/xray"
 )
+
+var (
+	startupDelayMu     sync.Mutex
+	startupDelayCancel chan struct{}
+	DefaultDelayScheduler = NewDelayScheduler()
+)
+
+// NewDelayScheduler creates a scheduler tracker for Passwall auto stop/start/restart tasks.
+func NewDelayScheduler() *DelayScheduler {
+	return &DelayScheduler{
+		lastSlot: map[string]string{},
+	}
+}
+
+// DelayScheduler evaluates scheduled auto-stop, auto-start, and auto-restart triggers without duplicate firing.
+type DelayScheduler struct {
+	mu              sync.Mutex
+	lastSlot        map[string]string
+	lastLoopAt      time.Time
+	lastLoopHours   int
+	lastRestartMode string
+}
+
+// ResetBaseline clears cached slot markers and resets the loop interval anchor to now.
+func (s *DelayScheduler) ResetBaseline(now time.Time) {
+	s.mu.Lock()
+	s.lastSlot = map[string]string{}
+	s.lastLoopAt = now
+	s.lastLoopHours = 0
+	s.lastRestartMode = ""
+	s.mu.Unlock()
+}
+
+// Evaluate returns due actions ("stop", "start", "restart") for cfg at timestamp now.
+func (s *DelayScheduler) Evaluate(cfg domain.DelayConfig, now time.Time) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.lastSlot == nil {
+		s.lastSlot = map[string]string{}
+	}
+
+	var due []string
+	slotNow := now.Format("2006-01-02 15:04")
+	curWeek := strconv.Itoa(int(now.Weekday()))
+
+	checkWeekSchedule := func(action, weekMode, timeMode string) {
+		if weekMode == "" || weekMode == "8" {
+			return
+		}
+		if weekMode != "7" && weekMode != curWeek {
+			return
+		}
+		_, h, m, ok := domain.NormalizeScheduleTime(timeMode)
+		if !ok || now.Hour() != h || now.Minute() != m {
+			return
+		}
+		if s.lastSlot[action] != slotNow {
+			s.lastSlot[action] = slotNow
+			due = append(due, action)
+		}
+	}
+
+	checkWeekSchedule("stop", cfg.StopWeekMode, cfg.StopTimeMode)
+	checkWeekSchedule("start", cfg.StartWeekMode, cfg.StartTimeMode)
+	checkWeekSchedule("restart", cfg.RestartWeekMode, cfg.RestartTimeMode)
+
+	if cfg.RestartWeekMode == "8" {
+		hrs := cfg.EffectiveRestartIntervalHours()
+		if s.lastRestartMode != "8" || s.lastLoopHours != hrs || s.lastLoopAt.IsZero() {
+			s.lastRestartMode = "8"
+			s.lastLoopHours = hrs
+			s.lastLoopAt = now
+		} else if !now.Before(s.lastLoopAt.Add(time.Duration(hrs) * time.Hour)) {
+			s.lastLoopAt = now
+			due = append(due, "restart")
+		}
+	} else {
+		s.lastRestartMode = cfg.RestartWeekMode
+		s.lastLoopHours = 0
+		s.lastLoopAt = time.Time{}
+	}
+
+	return due
+}
+
+func cancelStartupDelay() {
+	startupDelayMu.Lock()
+	if startupDelayCancel != nil {
+		close(startupDelayCancel)
+		startupDelayCancel = nil
+	}
+	startupDelayMu.Unlock()
+}
+
+// WaitStartupDelay waits seconds before initial boot start unless cancelled manually or interrupted by sigCh.
+// Returns true if the delay elapsed normally and startup should proceed.
+func WaitStartupDelay(seconds int, sigCh <-chan os.Signal) bool {
+	if seconds <= 0 {
+		return true
+	}
+	startupDelayMu.Lock()
+	if startupDelayCancel != nil {
+		close(startupDelayCancel)
+	}
+	cancelCh := make(chan struct{})
+	startupDelayCancel = cancelCh
+	startupDelayMu.Unlock()
+
+	defer func() {
+		startupDelayMu.Lock()
+		if startupDelayCancel == cancelCh {
+			startupDelayCancel = nil
+		}
+		startupDelayMu.Unlock()
+	}()
+
+	log.Printf("[passwall-droid] Delay Start active: waiting %ds before starting proxy engine...", seconds)
+	timer := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return true
+	case <-cancelCh:
+		log.Println("[passwall-droid] Delay Start cancelled by manual control action")
+		return false
+	case <-sigCh:
+		return false
+	}
+}
+
+// DelaySchedulerLoop evaluates configured auto stop, auto start, and auto restart schedules every 15 seconds.
+func DelaySchedulerLoop() {
+	DefaultDelayScheduler.ResetBaseline(time.Now())
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		st := LoadState()
+		actions := DefaultDelayScheduler.Evaluate(st.Delay, time.Now())
+		for _, act := range actions {
+			switch act {
+			case "stop":
+				log.Println("[passwall-droid] scheduler: stopping proxy engine (stop automatically)")
+				StopProxyEngine()
+			case "start":
+				log.Println("[passwall-droid] scheduler: starting proxy engine (start automatically)")
+				if err := StartProxyEngine(); err != nil {
+					log.Printf("[passwall-droid] scheduler start error: %v", err)
+				}
+			case "restart":
+				if active, _ := IsEngineActive(); active {
+					log.Println("[passwall-droid] scheduler: restarting proxy engine (restart automatically)")
+					if err := RestartEngineIfActive(); err != nil {
+						log.Printf("[passwall-droid] scheduler restart error: %v", err)
+					}
+				}
+			}
+		}
+	}
+}
 
 // PrepareRuntimeConfig builds the merged Xray runtime config from BaseConfig and PanelState and writes RuntimeConfig.
 func PrepareRuntimeConfig(tproxySupported bool) error {
@@ -491,6 +654,11 @@ func SuperviseXray(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 			return
 		case err := <-waitCh:
 			SetXrayPID(0)
+			if !LoadState().Delay.IsStartDaemon() {
+				log.Printf("[passwall-droid] Open and close Daemon disabled; xray exited (%v)", err)
+				go StopProxyEngine()
+				return
+			}
 			log.Printf("[passwall-droid] xray exited (%v); restarting in 2s...", err)
 			time.Sleep(2 * time.Second)
 		}
@@ -499,6 +667,7 @@ func SuperviseXray(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 
 // StartProxyEngine configures kernel/iptables rules, writes runtime JSON, and launches SuperviseXray.
 func StartProxyEngine() error {
+	cancelStartupDelay()
 	engineMu.Lock()
 	defer engineMu.Unlock()
 
@@ -543,6 +712,7 @@ func StartProxyEngine() error {
 
 // StopProxyEngine stops Xray and tears down all iptables and policy routing rules.
 func StopProxyEngine() {
+	cancelStartupDelay()
 	engineMu.Lock()
 	defer engineMu.Unlock()
 
@@ -592,6 +762,9 @@ func WatchdogLoop() {
 	defer ticker.Stop()
 
 	for range ticker.C {
+		if !LoadState().Delay.IsStartDaemon() {
+			continue
+		}
 		active, tproxy := IsEngineActive()
 		if !active {
 			continue
