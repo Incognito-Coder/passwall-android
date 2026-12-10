@@ -32,7 +32,7 @@ type TetherDiscoveryConfig struct {
 	RunCommand       TetherCommandRunner
 }
 
-// DefaultHostapdSocketDirs lists common Android 6-16+ hostapd control socket directories.
+// DefaultHostapdSocketDirs lists common Android 6-17+ hostapd control socket directories.
 var DefaultHostapdSocketDirs = []string{
 	"/data/vendor/wifi/hostapd/sockets",
 	"/data/misc/wifi/hostapd",
@@ -48,7 +48,7 @@ var DefaultHostapdBinaries = []string{
 	"hostapd_cli",
 }
 
-// DefaultDHCPLeaseGlobs lists bounded DHCP lease paths across Android 6-16+ and Linux tethering.
+// DefaultDHCPLeaseGlobs lists bounded DHCP lease paths across Android 6-17+ and Linux tethering.
 var DefaultDHCPLeaseGlobs = []string{
 	"/data/misc/dhcp/*lease*",
 	"/data/misc/apexdata/com.android.tethering/misc/*lease*",

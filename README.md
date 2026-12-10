@@ -2,7 +2,7 @@
 
 [English](README.md) | [فارسی](README_FA.md)
 
-OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 16 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core` and an embedded ES5 web dashboard.
+OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 17 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core` and an embedded ES5 web dashboard.
 
 > **Project Origin & Disclaimer:**  
 > The name and concept of this project were inspired by OpenWrt's **Passwall** transparent proxy tool. However, this project is completely separate and independent from OpenWrt Passwall's source code—it was designed, engineered, and written from scratch in Go specifically for Android, Magisk, and KernelSU environments.
@@ -72,7 +72,7 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 - **Embedded Web Control Panel (`http://127.0.0.1:9090` or `http://<phone-ip>:9090` on LAN):**
   - Switch routing modes (`Rule`, `Global`, `Direct`) with deadlock-free domain resolution for proxy nodes.
   - Dedicated **DNS Settings** tab: configure Remote DNS (`tcp://1.1.1.1`, `https://dns.google/dns-query`, etc.), Direct DNS (`223.5.5.5`, `10.202.10.202`, etc.), and Query Strategy (`UseIPv4`, `UseIP`, `UseIPv6`).
-  - Dedicated **Tethered Clients** tab (`Clients`): live discovery of connected Wi-Fi hotspot (`ap*`, `swlan*`, AP `wlan*`) and USB tethering (`rndis*`, `usb*`, `ncm*`) devices across Android 6–16+ showing IPv4/IPv6, MAC, hostname, interface, and neighbor/DHCP/hostapd state.
+  - Dedicated **Tethered Clients** tab (`Clients`): live discovery of connected Wi-Fi Hotspot (`ap*`, `swlan*`, AP `wlan*`) and USB Tethering (`rndis*`, `usb*`, `ncm*`) devices across Android 6–17+ showing IPv4/IPv6, MAC, hostname, interface, and neighbor/DHCP/hostapd state.
   - **Status & Resource Monitor:** Dedicated **Status Tab** and live resource pills displaying real-time battery percentage & charging status, daemon CPU & RAM (RSS), and Xray-core CPU & RAM usage.
   - **Edit Proxy Nodes:** Modify existing nodes on-the-fly (alias, server address, port, TLS/Reality SNI, or replace with an updated URI) with automatic hot-reload.
   - **Download Runtime Logs:** One-click download of full system and Xray logs as timestamped `.log` files directly from the dashboard.
@@ -152,7 +152,7 @@ Select your preferred traffic routing strategy:
 ---
 
 ### 4b. Tethered Client Discovery (`Clients` Tab)
-Inspect devices connected via your phone's **Wi-Fi Hotspot** and **USB Tethering** in real time (Android 6–16+):
+Inspect devices connected via your phone's **Wi-Fi Hotspot** and **USB Tethering** in real time (Android 6–17+):
 - **Summary & Interface Pills:** Displays total connected clients, Wi-Fi Hotspot count, USB Tethering count, and active local tethering interfaces (`ap0`, `swlan0`, `rndis0`, `ncm0`, `wlan*`, etc.) while excluding upstream WAN interfaces.
 - **Multi-Source Discovery:** Fuses `/proc/net/arp`, `ip neigh`, legacy and Android 11+ APEX DHCP leases (`dnsmasq.leases`), `iw dev`, and `hostapd_cli` where available to report hostname, IPv4/IPv6 address, MAC address, interface, neighbor state (`REACHABLE` / `STALE` / `LEASE`), and discovery sources.
 - **Filter & Copy:** Filter by **All**, **Hotspot**, or **USB**, search by hostname/IP/MAC/interface, or copy any client IP in one tap.
