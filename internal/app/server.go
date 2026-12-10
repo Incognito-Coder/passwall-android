@@ -116,6 +116,8 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/clients", handleClients)
 	mux.HandleFunc("/api/clients/flush", handleClientsFlush)
 	mux.HandleFunc("/api/settings/delay", handleDelaySettings)
+	mux.HandleFunc("/api/settings/forwarding", handleForwardingSettings)
+	mux.HandleFunc("/api/settings/xray", handleXraySettings)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -165,6 +167,8 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"dns":                   st.DNS,
 		"geo":                   st.Geo,
 		"delay":                 st.Delay,
+		"forwarding":            st.Forwarding,
+		"xray":                  st.Xray,
 		"module_version":        GetModuleVersion(),
 		"xray_version":          GetXrayVersion(),
 		"nodes":                 st.Nodes,
@@ -1259,6 +1263,131 @@ func handleDelaySettings(w http.ResponseWriter, r *http.Request) {
 		st.Delay.StartWeekMode, st.Delay.StartTimeMode,
 		st.Delay.RestartWeekMode, st.Delay.RestartTimeMode, st.Delay.RestartIntervalHour)
 	writeJSON(w, http.StatusOK, st.Delay)
+}
+
+func handleForwardingSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st := LoadState()
+		writeJSON(w, http.StatusOK, st.Forwarding)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req ForwardingConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if _, ok := domain.NormalizeProxyMethod(req.ProxyMethod); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid proxy_method (expected auto, tproxy, or redirect)")
+		return
+	}
+	if _, _, ok := domain.NormalizePortSpec(req.TCPNoRedirPorts, "disable"); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid tcp_no_redir_ports format (expected disable, 1:65535, or comma ports/ranges)")
+		return
+	}
+	if _, _, ok := domain.NormalizePortSpec(req.UDPNoRedirPorts, "disable"); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid udp_no_redir_ports format (expected disable, 1:65535, or comma ports/ranges)")
+		return
+	}
+	if _, _, ok := domain.NormalizePortSpec(req.TCPProxyDropPorts, "disable"); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid tcp_proxy_drop_ports format (expected disable, 1:65535, or comma ports/ranges)")
+		return
+	}
+	if _, _, ok := domain.NormalizePortSpec(req.UDPProxyDropPorts, "disable"); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid udp_proxy_drop_ports format (expected disable, 443, or comma ports/ranges)")
+		return
+	}
+
+	st := LoadState()
+	if req.BlockIPv6 == nil {
+		prev := st.Forwarding.IsBlockIPv6()
+		req.BlockIPv6 = &prev
+	}
+	if req.BlockDoT == nil {
+		prev := st.Forwarding.IsBlockDoT()
+		req.BlockDoT = &prev
+	}
+	if req.DisableTetherOffload == nil {
+		prev := st.Forwarding.IsDisableTetherOffload()
+		req.DisableTetherOffload = &prev
+	}
+	domain.SanitizeForwardingConfig(&req)
+	st.Forwarding = req
+	if err := SaveState(st); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = RestartEngineIfActive()
+	log.Printf("[passwall-droid] updated forwarding settings (proxy_method=%s tcp_no_redir=%s udp_no_redir=%s tcp_drop=%s udp_drop=%s block_ipv6=%v block_dot=%v disable_offload=%v)",
+		st.Forwarding.ProxyMethod, st.Forwarding.TCPNoRedirPorts, st.Forwarding.UDPNoRedirPorts,
+		st.Forwarding.TCPProxyDropPorts, st.Forwarding.UDPProxyDropPorts,
+		st.Forwarding.IsBlockIPv6(), st.Forwarding.IsBlockDoT(), st.Forwarding.IsDisableTetherOffload())
+	writeJSON(w, http.StatusOK, st.Forwarding)
+}
+
+func handleXraySettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st := LoadState()
+		writeJSON(w, http.StatusOK, st.Xray)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req XraySettings
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if _, ok := domain.NormalizeXrayLogLevel(req.LogLevel); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid log_level (expected default, none, error, warning, info, or debug)")
+		return
+	}
+	if _, ok := domain.NormalizeFragmentPackets(req.FragmentPackets); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid fragment_packets (expected tlshello or N-M)")
+		return
+	}
+	if _, _, ok := domain.NormalizeFragmentRangeList(req.FragmentLengths, "3-5,6-8,10-20", 1, 65535); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid fragment_lengths (expected comma-separated numbers/ranges like 3-5,6-8,10-20)")
+		return
+	}
+	if _, _, ok := domain.NormalizeFragmentRangeList(req.FragmentDelays, "10-20", 0, 60000); !ok {
+		writeJSONError(w, http.StatusBadRequest, "invalid fragment_delays (expected comma-separated ms values/ranges like 10-20)")
+		return
+	}
+	if strings.TrimSpace(req.FragmentMaxSplit) != "" {
+		if _, ok := domain.IsValidRangeSpec(req.FragmentMaxSplit, 1, 1024); !ok {
+			writeJSONError(w, http.StatusBadRequest, "invalid fragment_max_split (expected N or N-M like 3-6)")
+			return
+		}
+	}
+	if req.BufferSize < 0 || req.BufferSize > 65536 {
+		writeJSONError(w, http.StatusBadRequest, "buffer_size must be between 0 and 65536 KiB")
+		return
+	}
+
+	st := LoadState()
+	if req.SniffingEnabled == nil {
+		prev := st.Xray.IsSniffingEnabled()
+		req.SniffingEnabled = &prev
+	}
+	domain.SanitizeXraySettings(&req)
+	st.Xray = req
+	if err := SaveState(st); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_ = RestartEngineIfActive()
+	log.Printf("[passwall-droid] updated Xray settings (log=%q sniffing=%v override_dest=%v excluded=%d fragment=%v packets=%s buffer=%dkB)",
+		st.Xray.LogLevel, st.Xray.IsSniffingEnabled(), st.Xray.SniffingOverrideDest,
+		len(st.Xray.ExcludedDomains), st.Xray.Fragment, st.Xray.FragmentPackets, st.Xray.BufferSize)
+	writeJSON(w, http.StatusOK, st.Xray)
 }
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {

@@ -234,14 +234,15 @@ func Run(args []string) {
 	defer os.Remove(PidFile)
 	defer os.Remove(RuntimeConfig)
 
-	useTproxy = DetectTproxy()
+	kernelTproxyDetected = DetectTproxy()
+	st := LoadState()
+	useTproxy = resolveEffectiveTproxy(st)
 	StartWebDashboard()
 	go WatchdogLoop()
 	go SubscriptionAutoUpdater()
 	go DelaySchedulerLoop()
 
 	sigCh := sys.NotifySignals()
-	st := LoadState()
 	if st.Delay.StartDelay <= 0 || WaitStartupDelay(st.Delay.StartDelay, sigCh) {
 		if err := StartProxyEngine(); err != nil {
 			log.Printf("[passwall-droid] initial proxy start warning: %v (WebUI active at http://%s)", err, WebListenAddr)

@@ -18,10 +18,22 @@ import (
 )
 
 var (
-	startupDelayMu     sync.Mutex
-	startupDelayCancel chan struct{}
+	startupDelayMu        sync.Mutex
+	startupDelayCancel    chan struct{}
 	DefaultDelayScheduler = NewDelayScheduler()
+	kernelTproxyDetected  bool
 )
+
+func resolveEffectiveTproxy(st PanelState) bool {
+	switch st.Forwarding.EffectiveProxyMethod() {
+	case "tproxy":
+		return true
+	case "redirect":
+		return false
+	default:
+		return kernelTproxyDetected
+	}
+}
 
 // NewDelayScheduler creates a scheduler tracker for Passwall auto stop/start/restart tasks.
 func NewDelayScheduler() *DelayScheduler {
@@ -215,7 +227,7 @@ func DetectTproxy() bool {
 		"-p", "tcp", "-j", "TPROXY", "--on-port", strconv.Itoa(domain.TproxyPort), "--on-ip", "127.0.0.1") == nil
 }
 
-func configureKernelAndTether() {
+func configureKernelAndTether(st PanelState) {
 	sys.WriteSysctl("/proc/sys/net/ipv4/ip_forward", "1")
 	sys.WriteSysctl("/proc/sys/net/ipv4/ip_nonlocal_bind", "1")
 	sys.WriteSysctl("/proc/sys/net/ipv4/conf/all/rp_filter", "0")
@@ -238,7 +250,7 @@ func configureKernelAndTether() {
 	sys.WriteSysctl("/proc/sys/net/ipv4/conf/all/route_localnet", "1")
 	sys.WriteSysctl("/proc/sys/net/ipv4/conf/default/route_localnet", "1")
 
-	if domain.DisableIPv6 {
+	if st.Forwarding.IsBlockIPv6() {
 		sys.WriteSysctl("/proc/sys/net/ipv6/conf/all/disable_ipv6", "1")
 		sys.WriteSysctl("/proc/sys/net/ipv6/conf/default/disable_ipv6", "1")
 		if matches, err := filepath.Glob("/proc/sys/net/ipv6/conf/*/disable_ipv6"); err == nil {
@@ -249,12 +261,23 @@ func configureKernelAndTether() {
 		sys.RunCmdIgnoreErr("ip6tables", "-I", "FORWARD", "1", "-j", "DROP")
 		sys.RunCmdIgnoreErr("ip6tables", "-I", "OUTPUT", "1", "-j", "REJECT")
 	} else {
+		sys.WriteSysctl("/proc/sys/net/ipv6/conf/all/disable_ipv6", "0")
+		sys.WriteSysctl("/proc/sys/net/ipv6/conf/default/disable_ipv6", "0")
+		if matches, err := filepath.Glob("/proc/sys/net/ipv6/conf/*/disable_ipv6"); err == nil {
+			for _, m := range matches {
+				sys.WriteSysctl(m, "0")
+			}
+		}
 		sys.WriteSysctl("/proc/sys/net/ipv6/conf/all/forwarding", "1")
 	}
 
-	sys.RunCmdIgnoreErr("settings", "put", "global", "tether_offload_disabled", "1")
-	sys.RunCmdIgnoreErr("ndc", "tether", "offload", "set", "false")
-	sys.RunCmdIgnoreErr("cmd", "connectivity", "tether", "offload", "set", "false")
+	if st.Forwarding.IsDisableTetherOffload() {
+		sys.RunCmdIgnoreErr("settings", "put", "global", "tether_offload_disabled", "1")
+		sys.RunCmdIgnoreErr("ndc", "tether", "offload", "set", "false")
+		sys.RunCmdIgnoreErr("cmd", "connectivity", "tether", "offload", "set", "false")
+	} else {
+		sys.RunCmdIgnoreErr("settings", "delete", "global", "tether_offload_disabled")
+	}
 }
 
 func setupPolicyRouting() error {
@@ -291,7 +314,7 @@ func policyRoutingActive() bool {
 }
 
 func setupDoTBlockIptables(st PanelState) {
-	if !st.DNS.IsDNSRedirect() {
+	if !st.DNS.IsDNSRedirect() || !st.Forwarding.IsBlockDoT() {
 		return
 	}
 	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
@@ -308,27 +331,81 @@ func setupDoTBlockIptables(st PanelState) {
 	}
 }
 
-func setupQUICBlockIptables(st PanelState, tproxy bool) {
-	if !domain.BlockQUIC || st.ProxyMode == "direct" {
-		return
-	}
-	if err := sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "REJECT"); err != nil {
-		_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-p", "udp", "--dport", "443", "-j", "DROP")
-	}
-	if !st.LocalhostProxy {
-		return
-	}
-	if tproxy {
-		if err := sys.RunCmd("iptables", "-I", "OUTPUT", "1",
-			"-m", "mark", "--mark", domain.FwMark+"/"+domain.FwMask,
-			"-p", "udp", "--dport", "443", "-j", "REJECT"); err == nil {
-			return
+func appendNoRedirPortRules(table, chain string, st PanelState) {
+	for _, spec := range []struct {
+		proto string
+		raw   string
+	}{
+		{"tcp", st.Forwarding.TCPNoRedirPorts},
+		{"udp", st.Forwarding.UDPNoRedirPorts},
+	} {
+		_, tokens, ok := domain.NormalizePortSpec(spec.raw, "disable")
+		if !ok || len(tokens) == 0 {
+			continue
+		}
+		for _, tok := range tokens {
+			_ = sys.RunCmd("iptables", "-t", table, "-A", chain, "-p", spec.proto, "--dport", tok, "-j", "RETURN")
 		}
 	}
-	_ = sys.RunCmd("iptables", "-I", "OUTPUT", "1",
-		"-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
-		"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
-		"-p", "udp", "--dport", "443", "-j", "REJECT")
+}
+
+func setupProxyDropIptables(st PanelState, tproxy bool) {
+	if st.ProxyMode == "direct" {
+		return
+	}
+	_, tcpDrop, tcpOK := domain.NormalizePortSpec(st.Forwarding.TCPProxyDropPorts, "disable")
+	defaultUDP := "disable"
+	if domain.BlockQUIC {
+		defaultUDP = "443"
+	}
+	_, udpDrop, udpOK := domain.NormalizePortSpec(st.Forwarding.UDPProxyDropPorts, defaultUDP)
+	if (!tcpOK || len(tcpDrop) == 0) && (!udpOK || len(udpDrop) == 0) {
+		return
+	}
+
+	if err := sys.RunCmd("iptables", "-N", "PASSWALL_DROP_FWD"); err != nil {
+		return
+	}
+	hasOut := st.LocalhostProxy
+	if hasOut {
+		if err := sys.RunCmd("iptables", "-N", "PASSWALL_DROP_OUT"); err != nil {
+			hasOut = false
+		}
+	}
+
+	addProtoDrop := func(proto string, tokens []string) {
+		for _, tok := range tokens {
+			if err := sys.RunCmd("iptables", "-A", "PASSWALL_DROP_FWD", "-p", proto, "--dport", tok, "-j", "REJECT"); err != nil {
+				_ = sys.RunCmd("iptables", "-A", "PASSWALL_DROP_FWD", "-p", proto, "--dport", tok, "-j", "DROP")
+			}
+			if !hasOut {
+				continue
+			}
+			if tproxy {
+				if err := sys.RunCmd("iptables", "-A", "PASSWALL_DROP_OUT",
+					"-m", "mark", "--mark", domain.FwMark+"/"+domain.FwMask,
+					"-p", proto, "--dport", tok, "-j", "REJECT"); err == nil {
+					continue
+				}
+			}
+			_ = sys.RunCmd("iptables", "-A", "PASSWALL_DROP_OUT",
+				"-m", "owner", "!", "--gid-owner", strconv.Itoa(domain.XrayGID),
+				"-m", "mark", "!", "--mark", domain.BypassHex+"/"+domain.BypassHex,
+				"-p", proto, "--dport", tok, "-j", "REJECT")
+		}
+	}
+
+	if tcpOK {
+		addProtoDrop("tcp", tcpDrop)
+	}
+	if udpOK {
+		addProtoDrop("udp", udpDrop)
+	}
+
+	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-j", "PASSWALL_DROP_FWD")
+	if hasOut {
+		_ = sys.RunCmd("iptables", "-I", "OUTPUT", "1", "-j", "PASSWALL_DROP_OUT")
+	}
 }
 
 var tetherForwardIfaces = []string{
@@ -375,6 +452,8 @@ func setupTproxyIptables() error {
 		"-m", "owner", "--gid-owner", strconv.Itoa(domain.XrayGID), "-j", "RETURN")
 	_ = sys.RunCmd("iptables", "-t", "mangle", "-A", "PASSWALL_OUT",
 		"-m", "mark", "--mark", domain.BypassHex+"/"+domain.BypassHex, "-j", "RETURN")
+	appendNoRedirPortRules("mangle", "PASSWALL_PRE", st)
+	appendNoRedirPortRules("mangle", "PASSWALL_OUT", st)
 
 	for _, proto := range []string{"tcp", "udp"} {
 		if dnsRedirect {
@@ -443,7 +522,7 @@ func setupTproxyIptables() error {
 		}
 	}
 
-	setupQUICBlockIptables(st, true)
+	setupProxyDropIptables(st, true)
 	setupDoTBlockIptables(st)
 
 	if err := sys.RunCmd("iptables", "-t", "mangle", "-I", "PREROUTING", "1", "-j", "PASSWALL_PRE"); err != nil {
@@ -474,6 +553,8 @@ func setupRedirectIptables() error {
 		"-m", "owner", "--gid-owner", strconv.Itoa(domain.XrayGID), "-j", "RETURN")
 	_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_OUT",
 		"-m", "mark", "--mark", domain.BypassHex+"/"+domain.BypassHex, "-j", "RETURN")
+	appendNoRedirPortRules("nat", "PASSWALL_NAT_PRE", st)
+	appendNoRedirPortRules("nat", "PASSWALL_NAT_OUT", st)
 
 	for _, proto := range []string{"udp", "tcp"} {
 		if dnsRedirect {
@@ -489,7 +570,7 @@ func setupRedirectIptables() error {
 		_ = sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE", "-d", cidr, "-j", "RETURN")
 	}
 
-	setupQUICBlockIptables(st, false)
+	setupProxyDropIptables(st, false)
 	setupDoTBlockIptables(st)
 
 	if err := sys.RunCmd("iptables", "-t", "nat", "-A", "PASSWALL_NAT_PRE",
@@ -551,6 +632,7 @@ func CleanupIptables() {
 		table  string
 		chains [][2]string
 	}{
+		{"filter", [][2]string{{"FORWARD", "PASSWALL_DROP_FWD"}, {"OUTPUT", "PASSWALL_DROP_OUT"}}},
 		{"mangle", [][2]string{{"PREROUTING", "PASSWALL_PRE"}, {"OUTPUT", "PASSWALL_OUT"}}},
 		{"nat", [][2]string{{"PREROUTING", "PASSWALL_NAT_PRE"}, {"OUTPUT", "PASSWALL_NAT_OUT"}}},
 	} {
@@ -676,7 +758,9 @@ func StartProxyEngine() error {
 	}
 
 	CleanupIptables()
-	configureKernelAndTether()
+	st := LoadState()
+	useTproxy = resolveEffectiveTproxy(st)
+	configureKernelAndTether(st)
 	InvalidateXrayVersion()
 
 	if err := PrepareRuntimeConfig(useTproxy); err != nil {

@@ -246,6 +246,8 @@ func SanitizePanelState(st *PanelState) {
 	ensureBoolPtrDefault(&st.Geo.BypassCN)
 	ensureBoolPtrDefault(&st.Geo.BlockAds)
 	domain.SanitizeDelayConfig(&st.Delay)
+	domain.SanitizeForwardingConfig(&st.Forwarding)
+	domain.SanitizeXraySettings(&st.Xray)
 
 	st.Geo.DomainStrategy = domain.NormalizeDomainStrategy(st.Geo.DomainStrategy)
 	st.Geo.DomainMatcher = domain.NormalizeDomainMatcher(st.Geo.DomainMatcher)
@@ -308,6 +310,11 @@ func ClonePanelState(st PanelState) PanelState {
 	}
 	out.DNS.DNSRedirect = domain.CloneBoolPtr(st.DNS.DNSRedirect)
 	out.Delay.StartDaemon = domain.CloneBoolPtr(st.Delay.StartDaemon)
+	out.Forwarding.BlockIPv6 = domain.CloneBoolPtr(st.Forwarding.BlockIPv6)
+	out.Forwarding.BlockDoT = domain.CloneBoolPtr(st.Forwarding.BlockDoT)
+	out.Forwarding.DisableTetherOffload = domain.CloneBoolPtr(st.Forwarding.DisableTetherOffload)
+	out.Xray.SniffingEnabled = domain.CloneBoolPtr(st.Xray.SniffingEnabled)
+	out.Xray.ExcludedDomains = domain.CloneStringSlice(st.Xray.ExcludedDomains)
 	out.Geo.BypassIran = domain.CloneBoolPtr(st.Geo.BypassIran)
 	out.Geo.BypassCN = domain.CloneBoolPtr(st.Geo.BypassCN)
 	out.Geo.BlockAds = domain.CloneBoolPtr(st.Geo.BlockAds)
@@ -537,7 +544,7 @@ func RestoreBackupBundle(raw []byte) (PanelState, bool, error) {
 			return PanelState{}, false, fmt.Errorf("invalid backup state payload: %v", err)
 		}
 		hasState = true
-	} else if _, hasNodes := topObj["nodes"]; hasNodes || topObj["proxy_mode"] != nil || topObj["dns"] != nil || topObj["geo"] != nil || topObj["delay"] != nil {
+	} else if _, hasNodes := topObj["nodes"]; hasNodes || topObj["proxy_mode"] != nil || topObj["dns"] != nil || topObj["geo"] != nil || topObj["delay"] != nil || topObj["forwarding"] != nil || topObj["xray"] != nil {
 		if err := json.Unmarshal(trimmed, &restoredState); err != nil {
 			return PanelState{}, false, fmt.Errorf("invalid state JSON: %v", err)
 		}

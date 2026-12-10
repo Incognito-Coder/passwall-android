@@ -542,9 +542,11 @@ function refreshStatus() {
       applyDNSUI(d.dns);
       dnsInitialized = true;
     }
-    if (!settingsInitialized && d.delay) {
-      applyDelaySettingsUI(d.delay);
-      settingsInitialized = true;
+    if (!settingsInitialized) {
+      if (d.delay) applyDelaySettingsUI(d.delay);
+      if (d.forwarding) applyForwardingSettingsUI(d.forwarding);
+      if (d.xray) applyXraySettingsUI(d.xray);
+      if (d.delay || d.forwarding || d.xray) settingsInitialized = true;
     }
     cachedSubs = d.subscriptions || [];
     renderSubs(cachedSubs);
@@ -1986,144 +1988,7 @@ function toggleTheme() {
     document.documentElement.removeAttribute("data-theme");
   }
   try { localStorage.setItem("pw_theme", next); } catch (e) { }
-  var delayOptionsPopulated = false;
-function populateDelaySelectOptions() {
-  if (delayOptionsPopulated) return;
-  delayOptionsPopulated = true;
-  var timeIds = ["delayStopTimeSel", "delayStartTimeSel", "delayRestartTimeSel"];
-  for (var ti = 0; ti < timeIds.length; ti++) {
-    var sel = document.getElementById(timeIds[ti]);
-    if (!sel) continue;
-    sel.innerHTML = "";
-    for (var h = 0; h < 24; h++) {
-      var opt = document.createElement("option");
-      opt.value = h + ":00";
-      opt.text = h + ":00";
-      sel.appendChild(opt);
-    }
-  }
-  var intSel = document.getElementById("delayRestartIntervalSel");
-  if (intSel) {
-    intSel.innerHTML = "";
-    for (var ih = 1; ih <= 24; ih++) {
-      var iopt = document.createElement("option");
-      iopt.value = String(ih);
-      iopt.text = ih + " Hour";
-      intSel.appendChild(iopt);
-    }
-    intSel.value = "2";
-  }
-}
-
-function setDelayTimeSelectValue(id, val) {
-  var sel = document.getElementById(id);
-  if (!sel) return;
-  var target = val || "0:00";
-  var found = false;
-  for (var i = 0; i < sel.options.length; i++) {
-    if (sel.options[i].value === target) {
-      found = true;
-      break;
-    }
-  }
-  if (!found) {
-    var opt = document.createElement("option");
-    opt.value = target;
-    opt.text = target;
-    sel.appendChild(opt);
-  }
-  sel.value = target;
-}
-
-function syncDelaySettingsVisibility() {
-  var stopW = document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "";
-  var startW = document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "";
-  var restW = document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "";
-
-  var stopRow = document.getElementById("delayStopTimeRow");
-  if (stopRow) stopRow.className = (stopW !== "") ? "" : "hidden";
-
-  var startRow = document.getElementById("delayStartTimeRow");
-  if (startRow) startRow.className = (startW !== "") ? "" : "hidden";
-
-  var restTimeRow = document.getElementById("delayRestartTimeRow");
-  if (restTimeRow) restTimeRow.className = (restW !== "" && restW !== "8") ? "" : "hidden";
-
-  var restIntRow = document.getElementById("delayRestartIntervalRow");
-  if (restIntRow) restIntRow.className = (restW === "8") ? "" : "hidden";
-}
-
-function applyDelaySettingsUI(d) {
-  populateDelaySelectOptions();
-  if (!d) d = {};
-  var daemonChk = document.getElementById("delayStartDaemonChk");
-  if (daemonChk) daemonChk.checked = (d.start_daemon !== false);
-  var delayInput = document.getElementById("delayStartInput");
-  if (delayInput) delayInput.value = String(typeof d.start_delay === "number" ? d.start_delay : 0);
-
-  var stopWeek = document.getElementById("delayStopWeekSel");
-  if (stopWeek) stopWeek.value = d.stop_week_mode || "";
-  setDelayTimeSelectValue("delayStopTimeSel", d.stop_time_mode || "0:00");
-
-  var startWeek = document.getElementById("delayStartWeekSel");
-  if (startWeek) startWeek.value = d.start_week_mode || "";
-  setDelayTimeSelectValue("delayStartTimeSel", d.start_time_mode || "0:00");
-
-  var restWeek = document.getElementById("delayRestartWeekSel");
-  if (restWeek) restWeek.value = d.restart_week_mode || "";
-  setDelayTimeSelectValue("delayRestartTimeSel", d.restart_time_mode || "0:00");
-
-  var restInt = document.getElementById("delayRestartIntervalSel");
-  if (restInt) restInt.value = String((d.restart_interval_mode && d.restart_interval_mode >= 1) ? d.restart_interval_mode : 2);
-
-  syncDelaySettingsVisibility();
-}
-
-function loadSettings() {
-  populateDelaySelectOptions();
-  req("GET", "/api/settings/delay", null, function (code, text) {
-    if (code !== 200) return;
-    try {
-      applyDelaySettingsUI(JSON.parse(text));
-      settingsInitialized = true;
-    } catch (e) { }
-  });
-}
-
-function saveDelaySettings() {
-  var rawDelay = document.getElementById("delayStartInput") ? document.getElementById("delayStartInput").value : "0";
-  var startDelay = parseInt(rawDelay, 10);
-  if (isNaN(startDelay) || startDelay < 0 || startDelay > 86400) {
-    showMsg("Delay Start must be between 0 and 86400 seconds.");
-    return;
-  }
-  var payload = {
-    start_daemon: document.getElementById("delayStartDaemonChk") ? document.getElementById("delayStartDaemonChk").checked : true,
-    start_delay: startDelay,
-    stop_week_mode: document.getElementById("delayStopWeekSel") ? document.getElementById("delayStopWeekSel").value : "",
-    stop_time_mode: document.getElementById("delayStopTimeSel") ? document.getElementById("delayStopTimeSel").value : "0:00",
-    start_week_mode: document.getElementById("delayStartWeekSel") ? document.getElementById("delayStartWeekSel").value : "",
-    start_time_mode: document.getElementById("delayStartTimeSel") ? document.getElementById("delayStartTimeSel").value : "0:00",
-    restart_week_mode: document.getElementById("delayRestartWeekSel") ? document.getElementById("delayRestartWeekSel").value : "",
-    restart_time_mode: document.getElementById("delayRestartTimeSel") ? document.getElementById("delayRestartTimeSel").value : "0:00",
-    restart_interval_mode: parseInt(document.getElementById("delayRestartIntervalSel") ? document.getElementById("delayRestartIntervalSel").value : "2", 10) || 2
-  };
-  showMsg("Saving delay & scheduler settings...");
-  req("POST", "/api/settings/delay", payload, function (code, text) {
-    if (code === 200) {
-      try { applyDelaySettingsUI(JSON.parse(text)); } catch (e) { }
-      settingsInitialized = true;
-      showMsg("Delay & scheduler settings saved.");
-      refreshStatus();
-    } else {
-      var err = {};
-      try { err = JSON.parse(text); } catch (e) { }
-      showMsg("Settings error: " + (err.error || text));
-    }
-  });
-}
-
-applyThemeUI();
+  applyThemeUI();
 }
 
 var delayOptionsPopulated = false;
@@ -2219,6 +2084,67 @@ function applyDelaySettingsUI(d) {
   syncDelaySettingsVisibility();
 }
 
+function setSettingField(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.value = val;
+}
+
+function syncXraySettingsVisibility() {
+  var sniffOn = document.getElementById("xraySniffingChk") ? document.getElementById("xraySniffingChk").checked : true;
+  var ovChk = document.getElementById("xrayOverrideDestChk");
+  if (ovChk) ovChk.disabled = !sniffOn;
+  var exclWrap = document.getElementById("xrayExcludedDomainsWrap");
+  if (exclWrap) exclWrap.className = (sniffOn && ovChk && ovChk.checked) ? "mt-6" : "hidden mt-6";
+
+  var fragOn = document.getElementById("xrayFragmentChk") ? document.getElementById("xrayFragmentChk").checked : false;
+  var fragWrap = document.getElementById("xrayFragmentFields");
+  if (fragWrap) fragWrap.className = fragOn ? "mt-8" : "hidden mt-8";
+}
+
+function applyForwardingSettingsUI(d) {
+  if (!d) d = {};
+  var pm = document.getElementById("fwdProxyMethodSel");
+  if (pm) pm.value = d.proxy_method || "auto";
+  var tn = document.getElementById("fwdTcpNoRedirInput");
+  if (tn) tn.value = d.tcp_no_redir_ports || "disable";
+  var un = document.getElementById("fwdUdpNoRedirInput");
+  if (un) un.value = d.udp_no_redir_ports || "disable";
+  var td = document.getElementById("fwdTcpDropInput");
+  if (td) td.value = d.tcp_proxy_drop_ports || "disable";
+  var ud = document.getElementById("fwdUdpDropInput");
+  if (ud) ud.value = d.udp_proxy_drop_ports || "443";
+  var b6 = document.getElementById("fwdBlockIpv6Chk");
+  if (b6) b6.checked = (d.block_ipv6 !== false);
+  var bd = document.getElementById("fwdBlockDotChk");
+  if (bd) bd.checked = (d.block_dot !== false);
+  var bo = document.getElementById("fwdDisableOffloadChk");
+  if (bo) bo.checked = (d.disable_tether_offload !== false);
+}
+
+function applyXraySettingsUI(d) {
+  if (!d) d = {};
+  var ll = document.getElementById("xrayLogLevelSel");
+  if (ll) ll.value = d.log_level || "";
+  var bs = document.getElementById("xrayBufferSizeInput");
+  if (bs) bs.value = String(typeof d.buffer_size === "number" ? d.buffer_size : 0);
+  var sn = document.getElementById("xraySniffingChk");
+  if (sn) sn.checked = (d.sniffing_enabled !== false);
+  var ov = document.getElementById("xrayOverrideDestChk");
+  if (ov) ov.checked = !!d.sniffing_override_dest;
+  var ex = document.getElementById("xrayExcludedDomainsBox");
+  if (ex) ex.value = (d.excluded_domains || []).join("\n");
+  var fr = document.getElementById("xrayFragmentChk");
+  if (fr) fr.checked = !!d.fragment;
+  setDelayTimeSelectValue("xrayFragPacketsSel", d.fragment_packets || "tlshello");
+  var ms = document.getElementById("xrayFragMaxSplitInput");
+  if (ms) ms.value = d.fragment_max_split || "3-6";
+  var fl = document.getElementById("xrayFragLengthsInput");
+  if (fl) fl.value = d.fragment_lengths || "3-5,6-8,10-20";
+  var fd = document.getElementById("xrayFragDelaysInput");
+  if (fd) fd.value = d.fragment_delays || "10-20";
+  syncXraySettingsVisibility();
+}
+
 function loadSettings() {
   populateDelaySelectOptions();
   req("GET", "/api/settings/delay", null, function (code, text) {
@@ -2227,6 +2153,81 @@ function loadSettings() {
       applyDelaySettingsUI(JSON.parse(text));
       settingsInitialized = true;
     } catch (e) { }
+  });
+  req("GET", "/api/settings/forwarding", null, function (code, text) {
+    if (code !== 200) return;
+    try { applyForwardingSettingsUI(JSON.parse(text)); } catch (e) { }
+  });
+  req("GET", "/api/settings/xray", null, function (code, text) {
+    if (code !== 200) return;
+    try { applyXraySettingsUI(JSON.parse(text)); } catch (e) { }
+  });
+}
+
+function saveForwardingSettings() {
+  var payload = {
+    proxy_method: document.getElementById("fwdProxyMethodSel") ? document.getElementById("fwdProxyMethodSel").value : "auto",
+    tcp_no_redir_ports: document.getElementById("fwdTcpNoRedirInput") ? document.getElementById("fwdTcpNoRedirInput").value : "disable",
+    udp_no_redir_ports: document.getElementById("fwdUdpNoRedirInput") ? document.getElementById("fwdUdpNoRedirInput").value : "disable",
+    tcp_proxy_drop_ports: document.getElementById("fwdTcpDropInput") ? document.getElementById("fwdTcpDropInput").value : "disable",
+    udp_proxy_drop_ports: document.getElementById("fwdUdpDropInput") ? document.getElementById("fwdUdpDropInput").value : "443",
+    block_ipv6: document.getElementById("fwdBlockIpv6Chk") ? document.getElementById("fwdBlockIpv6Chk").checked : true,
+    block_dot: document.getElementById("fwdBlockDotChk") ? document.getElementById("fwdBlockDotChk").checked : true,
+    disable_tether_offload: document.getElementById("fwdDisableOffloadChk") ? document.getElementById("fwdDisableOffloadChk").checked : true
+  };
+  showMsg("Applying forwarding settings...");
+  req("POST", "/api/settings/forwarding", payload, function (code, text) {
+    if (code === 200) {
+      try { applyForwardingSettingsUI(JSON.parse(text)); } catch (e) { }
+      settingsInitialized = true;
+      showMsg("Forwarding settings updated.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Forwarding error: " + (err.error || text));
+    }
+  });
+}
+
+function saveXraySettings() {
+  var rawBuf = document.getElementById("xrayBufferSizeInput") ? document.getElementById("xrayBufferSizeInput").value : "0";
+  var bufSize = parseInt(rawBuf, 10);
+  if (isNaN(bufSize) || bufSize < 0 || bufSize > 65536) {
+    showMsg("Buffer Size must be between 0 and 65536 KiB.");
+    return;
+  }
+  var rawExcl = document.getElementById("xrayExcludedDomainsBox") ? document.getElementById("xrayExcludedDomainsBox").value : "";
+  var exclLines = rawExcl.split(/[\r\n,]+/);
+  var cleanExcl = [];
+  for (var i = 0; i < exclLines.length; i++) {
+    var trimmed = exclLines[i].trim();
+    if (trimmed) cleanExcl.push(trimmed);
+  }
+  var payload = {
+    log_level: document.getElementById("xrayLogLevelSel") ? document.getElementById("xrayLogLevelSel").value : "",
+    buffer_size: bufSize,
+    sniffing_enabled: document.getElementById("xraySniffingChk") ? document.getElementById("xraySniffingChk").checked : true,
+    sniffing_override_dest: document.getElementById("xrayOverrideDestChk") ? document.getElementById("xrayOverrideDestChk").checked : false,
+    excluded_domains: cleanExcl,
+    fragment: document.getElementById("xrayFragmentChk") ? document.getElementById("xrayFragmentChk").checked : false,
+    fragment_packets: document.getElementById("xrayFragPacketsSel") ? document.getElementById("xrayFragPacketsSel").value : "tlshello",
+    fragment_max_split: document.getElementById("xrayFragMaxSplitInput") ? document.getElementById("xrayFragMaxSplitInput").value : "3-6",
+    fragment_lengths: document.getElementById("xrayFragLengthsInput") ? document.getElementById("xrayFragLengthsInput").value : "3-5,6-8,10-20",
+    fragment_delays: document.getElementById("xrayFragDelaysInput") ? document.getElementById("xrayFragDelaysInput").value : "10-20"
+  };
+  showMsg("Applying Xray settings...");
+  req("POST", "/api/settings/xray", payload, function (code, text) {
+    if (code === 200) {
+      try { applyXraySettingsUI(JSON.parse(text)); } catch (e) { }
+      settingsInitialized = true;
+      showMsg("Xray settings updated.");
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Xray settings error: " + (err.error || text));
+    }
   });
 }
 

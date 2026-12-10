@@ -212,11 +212,19 @@ Control which Android applications route through Passwall:
 
 ---
 
-### 9. Delay & Scheduler Settings (`Settings` Tab)
-Configure OpenWrt Passwall-style daemon automation under the **Settings** tab:
-- **Open and close Daemon:** Enable or disable background watchdog rule/sysctl monitoring and automatic Xray restart on unexpected exits.
-- **Delay Start:** Specify a boot startup delay in seconds (`0` disables extra boot delay) before Passwall automatically launches Xray while keeping the Web UI accessible immediately.
-- **Automatic Stop / Start / Restart Schedules:** Configure daily or weekday schedules (`Every day`, `Every Monday`–`Every Sunday`, plus `Loop Mode` every `1`–`24` hours for automatic restarts) with specific `HH:MM` trigger times.
+### 9. Delay, Forwarding & Xray Settings (`Settings` Tab)
+Configure OpenWrt Passwall-style daemon, Netfilter, and Xray core settings under the **Settings** tab:
+- **Delay Settings:**
+  - **Open and close Daemon:** Enable or disable background watchdog rule/sysctl monitoring and automatic Xray restart on unexpected exits.
+  - **Delay Start:** Specify a boot startup delay in seconds (`0` disables extra boot delay) before Passwall automatically launches Xray while keeping the Web UI accessible immediately.
+  - **Automatic Stop / Start / Restart Schedules:** Configure daily or weekday schedules (`Every day`, `Every Monday`–`Every Sunday`, plus `Loop Mode` every `1`–`24` hours for automatic restarts) with specific `HH:MM` trigger times.
+- **Forwarding Settings:**
+  - **Proxy Method:** Select `Auto` (prefer TPROXY), force `TPROXY (mangle)`, or force `REDIRECT (nat)`.
+  - **No Redir & Proxy Drop Ports:** Bypass specific TCP/UDP ports/ranges (`TCP No Redir Ports`, `UDP No Redir Ports`, e.g. `22`, `500,4500`, or `1:65535`) and drop ports (`UDP Proxy Drop Ports` defaults to QUIC `443`; `TCP Proxy Drop Ports`).
+  - **Leak & Offload Toggles:** Toggle **Block IPv6 Traffic**, **Reject Private DNS (DoT Port 853)**, and **Disable Hardware Tether Offload**.
+- **Xray Settings:**
+  - Configure Xray **Log Level** and per-connection **Buffer Size (KiB)** (`policy.levels.0.bufferSize`).
+  - Toggle **Enable Traffic Sniffing**, **Override Destination Address** (`routeOnly=false` + **Excluded Domains**), and **Fragment** (`finalmask` TLS ClientHello / TCP segmentation with packet mode, lengths, delays, and maxSplit).
 
 ---
 

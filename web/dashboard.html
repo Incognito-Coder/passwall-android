@@ -638,7 +638,187 @@
         </div>
       </div>
 
-      <button id="btnSaveDelaySettings" class="btn-green btn-full" type="button" onclick="saveDelaySettings()">Save &amp; Apply Settings</button>
+      <button id="btnSaveDelaySettings" class="btn-green btn-full mb-12" type="button" onclick="saveDelaySettings()">Save Delay Settings</button>
+
+      <div class="section-box">
+        <div class="panel-heading">Forwarding Settings</div>
+        <div class="meta">Configure Netfilter interception mode, bypassed ports, dropped ports (QUIC), and IPv6 / DoT leak prevention.</div>
+
+        <div class="field-lbl">Proxy Method (TCP / UDP Interception)</div>
+        <select id="fwdProxyMethodSel">
+          <option value="auto">Auto (Prefer TPROXY, fallback REDIRECT)</option>
+          <option value="tproxy">TPROXY (mangle + UDP support)</option>
+          <option value="redirect">REDIRECT (nat TCP compatibility)</option>
+        </select>
+
+        <div class="split-2 mb-10">
+          <div>
+            <div class="field-lbl">TCP No Redir Ports</div>
+            <input id="fwdTcpNoRedirInput" type="text" placeholder="disable">
+            <div class="chip-row">
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdTcpNoRedirInput','disable')">Disable</button>
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdTcpNoRedirInput','22')">SSH (22)</button>
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdTcpNoRedirInput','1:65535')">All (1:65535)</button>
+            </div>
+          </div>
+          <div>
+            <div class="field-lbl">UDP No Redir Ports</div>
+            <input id="fwdUdpNoRedirInput" type="text" placeholder="disable">
+            <div class="chip-row">
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdUdpNoRedirInput','disable')">Disable</button>
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdUdpNoRedirInput','500,4500')">Wi-Fi Calling (500,4500)</button>
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdUdpNoRedirInput','1:65535')">All (1:65535)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-2 mb-10">
+          <div>
+            <div class="field-lbl">TCP Proxy Drop Ports</div>
+            <input id="fwdTcpDropInput" type="text" placeholder="disable">
+            <div class="chip-row">
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdTcpDropInput','disable')">Disable</button>
+            </div>
+          </div>
+          <div>
+            <div class="field-lbl">UDP Proxy Drop Ports</div>
+            <input id="fwdUdpDropInput" type="text" placeholder="443">
+            <div class="chip-row">
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdUdpDropInput','443')">QUIC (443)</button>
+              <button class="btn-sm" type="button" onclick="setSettingField('fwdUdpDropInput','disable')">Disable</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="node-sub-prose mb-8" style="margin-top:0">Use <code>disable</code>, <code>1:65535</code>, or comma-separated ports/ranges (e.g. <code>22,443,1000:2000</code>).</div>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Block IPv6 Traffic</b>
+            <span class="node-sub-prose">Disable kernel IPv6 and reject IPv6 outbound/forward packets to prevent IPv6 leaks.</span>
+          </span>
+          <span class="switch">
+            <input id="fwdBlockIpv6Chk" type="checkbox" checked>
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Reject Private DNS (DoT Port 853)</b>
+            <span class="node-sub-prose">Block TCP/UDP port 853 when DNS Redirect is enabled so Android Private DNS falls back cleanly.</span>
+          </span>
+          <span class="switch">
+            <input id="fwdBlockDotChk" type="checkbox" checked>
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Disable Hardware Tether Offload</b>
+            <span class="node-sub-prose">Required on Android 12+ so hotspot and USB tethering packets pass through Netfilter proxy chains.</span>
+          </span>
+          <span class="switch">
+            <input id="fwdDisableOffloadChk" type="checkbox" checked>
+            <span class="slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <button id="btnSaveForwardingSettings" class="btn-green btn-full mb-12" type="button" onclick="saveForwardingSettings()">Save &amp; Apply Forwarding</button>
+
+      <div class="section-box">
+        <div class="panel-heading">Xray Settings</div>
+        <div class="meta">Configure Xray-core log level, connection buffer size, traffic sniffing destination override, and TLS fragmentation.</div>
+
+        <div class="field-grid">
+          <div>
+            <div class="field-lbl">Log Level</div>
+            <select id="xrayLogLevelSel">
+              <option value="">Base Config Default</option>
+              <option value="warning">warning</option>
+              <option value="error">error</option>
+              <option value="info">info</option>
+              <option value="debug">debug</option>
+              <option value="none">none</option>
+            </select>
+          </div>
+          <div>
+            <div class="field-lbl">Buffer Size (KiB)</div>
+            <input id="xrayBufferSizeInput" type="number" min="0" max="65536" step="1" value="0" placeholder="0 (default)">
+          </div>
+        </div>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Enable Traffic Sniffing</b>
+            <span class="node-sub-prose">Sniff HTTP Host, TLS SNI, and QUIC metadata on proxy inbounds for domain-aware routing rules.</span>
+          </span>
+          <span class="switch">
+            <input id="xraySniffingChk" type="checkbox" checked onchange="syncXraySettingsVisibility()">
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Override Destination Address</b>
+            <span class="node-sub-prose">Replace destination IP with sniffed domain (sets routeOnly=false); otherwise use sniffed domain for routing only.</span>
+          </span>
+          <span class="switch">
+            <input id="xrayOverrideDestChk" type="checkbox" onchange="syncXraySettingsVisibility()">
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div id="xrayExcludedDomainsWrap" class="hidden mt-6">
+          <div class="field-lbl">Excluded Domains (one per line)</div>
+          <textarea id="xrayExcludedDomainsBox" rows="3" placeholder="example.org&#10;geosite:cn"></textarea>
+        </div>
+
+        <label class="toggle-row">
+          <span class="toggle-copy">
+            <b>Fragment (TLS ClientHello / TCP Split)</b>
+            <span class="node-sub-prose">Apply Xray <code>finalmask</code> TCP fragmentation to TCP-based proxy nodes to bypass SNI inspection.</span>
+          </span>
+          <span class="switch">
+            <input id="xrayFragmentChk" type="checkbox" onchange="syncXraySettingsVisibility()">
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div id="xrayFragmentFields" class="hidden mt-8">
+          <div class="field-grid">
+            <div>
+              <div class="field-lbl">Fragment Packets</div>
+              <select id="xrayFragPacketsSel">
+                <option value="tlshello">tlshello</option>
+                <option value="1-1">1-1</option>
+                <option value="1-2">1-2</option>
+                <option value="1-3">1-3</option>
+                <option value="1-5">1-5</option>
+              </select>
+            </div>
+            <div>
+              <div class="field-lbl">Max Split</div>
+              <input id="xrayFragMaxSplitInput" type="text" value="3-6" placeholder="3-6">
+            </div>
+          </div>
+          <div class="field-grid">
+            <div>
+              <div class="field-lbl">Fragment Length (byte)</div>
+              <input id="xrayFragLengthsInput" type="text" value="3-5,6-8,10-20" placeholder="3-5,6-8,10-20">
+            </div>
+            <div>
+              <div class="field-lbl">Fragment Delay (ms)</div>
+              <input id="xrayFragDelaysInput" type="text" value="10-20" placeholder="10-20">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button id="btnSaveXraySettings" class="btn-green btn-full" type="button" onclick="saveXraySettings()">Save &amp; Apply Xray Settings</button>
     </div>
 
     <div id="p-logs" class="card hidden">

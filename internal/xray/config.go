@@ -60,7 +60,8 @@ func BuildRuntimeConfig(rawBase []byte, st domain.PanelState, tproxySupported bo
 
 	injectActiveProxyOutbound(cfg, st)
 	ensureOutboundMarksAndStrategies(cfg, directQueryStrategy)
-	usedInboundPorts := configureInbounds(cfg, tproxySupported)
+	applyXrayGlobalPolicyAndLog(cfg, st.Xray)
+	usedInboundPorts := configureInbounds(cfg, tproxySupported, st.Xray)
 
 	var bridgeRules []interface{}
 	var extraDirectDomains, extraDirectIPs []string
@@ -127,6 +128,9 @@ func injectActiveProxyOutbound(cfg map[string]interface{}, st domain.PanelState)
 		}
 		outCopy := domain.DeepCloneMap(n.Outbound)
 		outCopy["tag"] = "proxy"
+		if st.Xray.Fragment {
+			applyFragmentFinalmask(outCopy, st.Xray)
+		}
 		if outbounds, ok := cfg["outbounds"].([]interface{}); ok {
 			replaced := false
 			for i, item := range outbounds {
@@ -186,16 +190,102 @@ func ensureOutboundMarksAndStrategies(cfg map[string]interface{}, directQueryStr
 	}
 }
 
-func standardSniffingConfig() map[string]interface{} {
-	return map[string]interface{}{
-		"enabled":      true,
-		"destOverride": []string{"http", "tls", "quic"},
-		"metadataOnly": false,
-		"routeOnly":    true,
+func applyFragmentFinalmask(ob map[string]interface{}, x domain.XraySettings) {
+	if ob == nil || !x.Fragment {
+		return
+	}
+	proto, _ := ob["protocol"].(string)
+	proto = strings.ToLower(strings.TrimSpace(proto))
+	if proto == "wireguard" || proto == "hysteria" || proto == "hysteria2" || proto == "blackhole" || proto == "freedom" {
+		return
+	}
+	ss, _ := ob["streamSettings"].(map[string]interface{})
+	if ss == nil {
+		ss = map[string]interface{}{}
+		ob["streamSettings"] = ss
+	}
+	netType, _ := ss["network"].(string)
+	switch strings.ToLower(strings.TrimSpace(netType)) {
+	case "", "tcp", "raw", "ws", "httpupgrade", "grpc", "xhttp", "splithttp":
+	default:
+		return
+	}
+	fm, _ := ss["finalmask"].(map[string]interface{})
+	if fm == nil {
+		fm = map[string]interface{}{}
+		ss["finalmask"] = fm
+	}
+	if existingTCP, ok := fm["tcp"].([]interface{}); ok && len(existingTCP) > 0 {
+		return
+	}
+
+	packets, ok := domain.NormalizeFragmentPackets(x.FragmentPackets)
+	if !ok || packets == "" {
+		packets = "tlshello"
+	}
+	lengths, _, _ := domain.NormalizeFragmentRangeList(x.FragmentLengths, "3-5,6-8,10-20", 1, 65535)
+	delays, _, _ := domain.NormalizeFragmentRangeList(x.FragmentDelays, "10-20", 0, 60000)
+	maxSplit, ok := domain.IsValidRangeSpec(x.FragmentMaxSplit, 1, 1024)
+	if !ok || maxSplit == "" {
+		maxSplit = "3-6"
+	}
+	fm["tcp"] = []interface{}{
+		map[string]interface{}{
+			"type": "fragment",
+			"settings": map[string]interface{}{
+				"packets":  packets,
+				"lengths":  lengths,
+				"delays":   delays,
+				"maxSplit": maxSplit,
+			},
+		},
 	}
 }
 
-func configureInbounds(cfg map[string]interface{}, tproxySupported bool) map[int]bool {
+func applyXrayGlobalPolicyAndLog(cfg map[string]interface{}, x domain.XraySettings) {
+	if lvl, ok := domain.NormalizeXrayLogLevel(x.LogLevel); ok && lvl != "" {
+		logCfg, _ := cfg["log"].(map[string]interface{})
+		if logCfg == nil {
+			logCfg = map[string]interface{}{}
+			cfg["log"] = logCfg
+		}
+		logCfg["loglevel"] = lvl
+	}
+	if x.BufferSize > 0 {
+		policy, _ := cfg["policy"].(map[string]interface{})
+		if policy == nil {
+			policy = map[string]interface{}{}
+			cfg["policy"] = policy
+		}
+		levels, _ := policy["levels"].(map[string]interface{})
+		if levels == nil {
+			levels = map[string]interface{}{}
+			policy["levels"] = levels
+		}
+		lvl0, _ := levels["0"].(map[string]interface{})
+		if lvl0 == nil {
+			lvl0 = map[string]interface{}{}
+			levels["0"] = lvl0
+		}
+		lvl0["bufferSize"] = x.BufferSize
+	}
+}
+
+func buildSniffingConfig(x domain.XraySettings) map[string]interface{} {
+	sniff := map[string]interface{}{
+		"enabled":      x.IsSniffingEnabled(),
+		"destOverride": []string{"http", "tls", "quic"},
+		"metadataOnly": false,
+		"routeOnly":    !x.SniffingOverrideDest,
+	}
+	if x.SniffingOverrideDest && len(x.ExcludedDomains) > 0 {
+		sniff["domainsExcluded"] = domain.CloneStringSlice(x.ExcludedDomains)
+	}
+	return sniff
+}
+
+func configureInbounds(cfg map[string]interface{}, tproxySupported bool, x domain.XraySettings) map[int]bool {
+	sniffCfg := buildSniffingConfig(x)
 	usedPorts := map[int]bool{1053: true, domain.TproxyPort: true, 10808: true}
 	inbounds, ok := cfg["inbounds"].([]interface{})
 	if !ok {
@@ -215,10 +305,10 @@ func configureInbounds(cfg map[string]interface{}, tproxySupported bool) map[int
 		switch tag {
 		case "socks-in":
 			hasSocks = true
-			inb["sniffing"] = standardSniffingConfig()
+			inb["sniffing"] = sniffCfg
 		case "tproxy-in":
 			inb["listen"] = "0.0.0.0"
-			inb["sniffing"] = standardSniffingConfig()
+			inb["sniffing"] = sniffCfg
 			ss, _ := inb["streamSettings"].(map[string]interface{})
 			if ss == nil {
 				ss = map[string]interface{}{}
@@ -248,7 +338,7 @@ func configureInbounds(cfg map[string]interface{}, tproxySupported bool) map[int
 				"auth": "noauth",
 				"udp":  true,
 			},
-			"sniffing": standardSniffingConfig(),
+			"sniffing": sniffCfg,
 		})
 	}
 	if !hasDNSIn {

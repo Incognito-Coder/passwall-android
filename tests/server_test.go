@@ -909,6 +909,239 @@ func TestDelaySettingsAPIValidationSchedulerAndUI(t *testing.T) {
 		`function loadSettings()`,
 		`function saveDelaySettings()`,
 		`function syncDelaySettingsVisibility()`,
+		`function saveForwardingSettings()`,
+		`function saveXraySettings()`,
 		`/api/settings/delay`,
+		`/api/settings/forwarding`,
+		`/api/settings/xray`,
+	})
+}
+
+func TestForwardingAndXraySettingsAPIAndRuntime(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	// Configure a sample VLESS TLS TCP node as active node
+	stInit := app.LoadState()
+	stInit.ActiveNode = "vless-test-1"
+	stInit.Nodes = []domain.NodeProfile{
+		{
+			ID:       "vless-test-1",
+			Name:     "FragmentTestNode",
+			Protocol: "vless",
+			Address:  "cdn.example.org",
+			Port:     443,
+			Outbound: map[string]interface{}{
+				"tag":      "proxy",
+				"protocol": "vless",
+				"settings": map[string]interface{}{
+					"vnext": []interface{}{
+						map[string]interface{}{
+							"address": "cdn.example.org",
+							"port":    443,
+							"users": []interface{}{
+								map[string]interface{}{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"},
+							},
+						},
+					},
+				},
+				"streamSettings": map[string]interface{}{
+					"network":     "ws",
+					"security":    "tls",
+					"tlsSettings": map[string]interface{}{"serverName": "cdn.example.org"},
+				},
+			},
+		},
+	}
+	if err := app.SaveState(stInit); err != nil {
+		t.Fatalf("SaveState failed: %v", err)
+	}
+
+	mux := app.BuildWebMux()
+
+	// 1. Verify /api/settings/forwarding defaults and validation
+	rrFwdGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrFwdGet, httptest.NewRequest(http.MethodGet, "/api/settings/forwarding", nil))
+	if rrFwdGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings/forwarding failed: %d", rrFwdGet.Code)
+	}
+	var fwdDef domain.ForwardingConfig
+	_ = json.Unmarshal(rrFwdGet.Body.Bytes(), &fwdDef)
+	if fwdDef.EffectiveProxyMethod() != "auto" || fwdDef.UDPProxyDropPorts != "443" || !fwdDef.IsBlockIPv6() || !fwdDef.IsBlockDoT() || !fwdDef.IsDisableTetherOffload() {
+		t.Fatalf("unexpected default ForwardingConfig: %+v", fwdDef)
+	}
+
+	for _, bad := range []string{
+		`{"proxy_method":"nftables"}`,
+		`{"tcp_no_redir_ports":"abc"}`,
+		`{"udp_no_redir_ports":"5000:100"}`,
+		`{"udp_proxy_drop_ports":"99999"}`,
+	} {
+		rrBad := httptest.NewRecorder()
+		mux.ServeHTTP(rrBad, httptest.NewRequest(http.MethodPost, "/api/settings/forwarding", strings.NewReader(bad)))
+		if rrBad.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 for forwarding payload %s, got %d", bad, rrBad.Code)
+		}
+	}
+
+	rrFwdPost := httptest.NewRecorder()
+	mux.ServeHTTP(rrFwdPost, httptest.NewRequest(http.MethodPost, "/api/settings/forwarding", strings.NewReader(`{
+		"proxy_method": "redirect",
+		"tcp_no_redir_ports": "22, 1000-2000",
+		"udp_no_redir_ports": "500,4500",
+		"tcp_proxy_drop_ports": "8443",
+		"udp_proxy_drop_ports": "disable",
+		"block_ipv6": false,
+		"block_dot": false,
+		"disable_tether_offload": false
+	}`)))
+	if rrFwdPost.Code != http.StatusOK {
+		t.Fatalf("POST /api/settings/forwarding failed: %d: %s", rrFwdPost.Code, rrFwdPost.Body.String())
+	}
+
+	// 2. Verify /api/settings/xray defaults and validation
+	rrXrayGet := httptest.NewRecorder()
+	mux.ServeHTTP(rrXrayGet, httptest.NewRequest(http.MethodGet, "/api/settings/xray", nil))
+	if rrXrayGet.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings/xray failed: %d", rrXrayGet.Code)
+	}
+	var xrayDef domain.XraySettings
+	_ = json.Unmarshal(rrXrayGet.Body.Bytes(), &xrayDef)
+	if !xrayDef.IsSniffingEnabled() || xrayDef.SniffingOverrideDest || xrayDef.Fragment || xrayDef.BufferSize != 0 {
+		t.Fatalf("unexpected default XraySettings: %+v", xrayDef)
+	}
+
+	for _, bad := range []string{
+		`{"log_level":"verbose"}`,
+		`{"fragment_packets":"invalid"}`,
+		`{"fragment_lengths":"abc"}`,
+		`{"buffer_size":-5}`,
+	} {
+		rrBad := httptest.NewRecorder()
+		mux.ServeHTTP(rrBad, httptest.NewRequest(http.MethodPost, "/api/settings/xray", strings.NewReader(bad)))
+		if rrBad.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 for xray payload %s, got %d", bad, rrBad.Code)
+		}
+	}
+
+	rrXrayPost := httptest.NewRecorder()
+	mux.ServeHTTP(rrXrayPost, httptest.NewRequest(http.MethodPost, "/api/settings/xray", strings.NewReader(`{
+		"log_level": "debug",
+		"sniffing_enabled": true,
+		"sniffing_override_dest": true,
+		"excluded_domains": ["bank.ir", "geosite:ir"],
+		"fragment": true,
+		"fragment_packets": "tlshello",
+		"fragment_lengths": "5-10,20-30",
+		"fragment_delays": "15-25",
+		"fragment_max_split": "2-4",
+		"buffer_size": 16
+	}`)))
+	if rrXrayPost.Code != http.StatusOK {
+		t.Fatalf("POST /api/settings/xray failed: %d: %s", rrXrayPost.Code, rrXrayPost.Body.String())
+	}
+
+	// 3. Verify PrepareRuntimeConfig applies XraySettings to runtime.json
+	if err := app.PrepareRuntimeConfig(false); err != nil {
+		t.Fatalf("PrepareRuntimeConfig failed: %v", err)
+	}
+	rawRT, err := os.ReadFile(app.RuntimeConfig)
+	if err != nil {
+		t.Fatalf("read runtime config failed: %v", err)
+	}
+	var rt map[string]interface{}
+	if err := json.Unmarshal(rawRT, &rt); err != nil {
+		t.Fatalf("unmarshal runtime config failed: %v", err)
+	}
+	if rt["log"].(map[string]interface{})["loglevel"] != "debug" {
+		t.Errorf("expected log.loglevel=debug, got %v", rt["log"])
+	}
+	lvl0 := rt["policy"].(map[string]interface{})["levels"].(map[string]interface{})["0"].(map[string]interface{})
+	if int(lvl0["bufferSize"].(float64)) != 16 {
+		t.Errorf("expected bufferSize=16, got %v", lvl0["bufferSize"])
+	}
+
+	var tproxySniff map[string]interface{}
+	for _, inbRaw := range rt["inbounds"].([]interface{}) {
+		inb := inbRaw.(map[string]interface{})
+		if inb["tag"] == "tproxy-in" {
+			tproxySniff = inb["sniffing"].(map[string]interface{})
+		}
+	}
+	if tproxySniff["routeOnly"] != false {
+		t.Errorf("expected sniffing routeOnly=false when override_dest enabled, got %v", tproxySniff["routeOnly"])
+	}
+	excl := tproxySniff["domainsExcluded"].([]interface{})
+	if len(excl) != 2 || excl[0] != "bank.ir" {
+		t.Errorf("expected domainsExcluded=[bank.ir geosite:ir], got %v", excl)
+	}
+
+	var proxyOB map[string]interface{}
+	for _, obRaw := range rt["outbounds"].([]interface{}) {
+		ob := obRaw.(map[string]interface{})
+		if ob["tag"] == "proxy" {
+			proxyOB = ob
+		}
+	}
+	fragList := proxyOB["streamSettings"].(map[string]interface{})["finalmask"].(map[string]interface{})["tcp"].([]interface{})
+	fragItem := fragList[0].(map[string]interface{})
+	if fragItem["type"] != "fragment" {
+		t.Fatalf("expected finalmask fragment type, got %v", fragItem)
+	}
+	fragSet := fragItem["settings"].(map[string]interface{})
+	if fragSet["packets"] != "tlshello" || fragSet["maxSplit"] != "2-4" {
+		t.Errorf("unexpected fragment settings: %v", fragSet)
+	}
+
+	// 4. Verify backup/restore preserves Forwarding + Xray settings and /api/status includes them
+	bundle, err := app.CreateBackupBundle()
+	if err != nil {
+		t.Fatalf("CreateBackupBundle failed: %v", err)
+	}
+	_ = os.Remove(app.StateFile)
+	_ = os.Remove(app.PersistStateFile)
+	app.InvalidateStateCache()
+	restored, _, err := app.RestoreBackupBundle(bundle)
+	if err != nil {
+		t.Fatalf("RestoreBackupBundle failed: %v", err)
+	}
+	if restored.Forwarding.EffectiveProxyMethod() != "redirect" || restored.Forwarding.TCPNoRedirPorts != "22,1000:2000" || restored.Forwarding.IsBlockIPv6() {
+		t.Errorf("ForwardingConfig mismatch after restore: %+v", restored.Forwarding)
+	}
+	if !restored.Xray.Fragment || restored.Xray.BufferSize != 16 || restored.Xray.LogLevel != "debug" {
+		t.Errorf("XraySettings mismatch after restore: %+v", restored.Xray)
+	}
+
+	rrStatus := httptest.NewRecorder()
+	mux.ServeHTTP(rrStatus, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	var stBody map[string]interface{}
+	_ = json.Unmarshal(rrStatus.Body.Bytes(), &stBody)
+	if stBody["forwarding"] == nil || stBody["xray"] == nil {
+		t.Errorf("expected /api/status to expose forwarding and xray sections, got %v", stBody)
+	}
+
+	// 5. Verify Settings UI HTML elements
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`Forwarding Settings`,
+		`id="fwdProxyMethodSel"`,
+		`id="fwdTcpNoRedirInput"`,
+		`id="fwdUdpNoRedirInput"`,
+		`id="fwdTcpDropInput"`,
+		`id="fwdUdpDropInput"`,
+		`id="fwdBlockIpv6Chk"`,
+		`id="fwdBlockDotChk"`,
+		`id="fwdDisableOffloadChk"`,
+		`id="btnSaveForwardingSettings"`,
+		`Xray Settings`,
+		`id="xrayLogLevelSel"`,
+		`id="xrayBufferSizeInput"`,
+		`id="xraySniffingChk"`,
+		`id="xrayOverrideDestChk"`,
+		`id="xrayExcludedDomainsBox"`,
+		`id="xrayFragmentChk"`,
+		`id="xrayFragPacketsSel"`,
+		`id="xrayFragMaxSplitInput"`,
+		`id="xrayFragLengthsInput"`,
+		`id="xrayFragDelaysInput"`,
+		`id="btnSaveXraySettings"`,
 	})
 }

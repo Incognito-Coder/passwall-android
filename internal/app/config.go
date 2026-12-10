@@ -20,6 +20,8 @@ type (
 	GeoPreset             = domain.GeoPreset
 	GeoConfig             = domain.GeoConfig
 	DelayConfig           = domain.DelayConfig
+	ForwardingConfig      = domain.ForwardingConfig
+	XraySettings          = domain.XraySettings
 	GeoAssetFile          = domain.GeoAssetFile
 	GeoAssetsStatus       = domain.GeoAssetsStatus
 	PanelState            = domain.PanelState

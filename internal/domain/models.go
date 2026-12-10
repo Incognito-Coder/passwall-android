@@ -430,7 +430,7 @@ func NormalizeScheduleTime(raw string) (string, int, int, bool) {
 
 func parseBoundedInt(s string, min, max int) (int, bool) {
 	s = strings.TrimSpace(s)
-	if s == "" || len(s) > 3 {
+	if s == "" || len(s) > 6 {
 		return 0, false
 	}
 	val := 0
@@ -481,23 +481,357 @@ func SanitizeDelayConfig(d *DelayConfig) {
 	d.RestartIntervalHour = d.EffectiveRestartIntervalHours()
 }
 
+// ForwardingConfig configures Netfilter interception mode, bypassed ports, dropped ports, and protocol toggles.
+type ForwardingConfig struct {
+	ProxyMethod          string `json:"proxy_method,omitempty"`           // "auto", "tproxy", "redirect"
+	TCPNoRedirPorts      string `json:"tcp_no_redir_ports,omitempty"`     // "disable", "1:65535", or comma ports/ranges
+	UDPNoRedirPorts      string `json:"udp_no_redir_ports,omitempty"`     // "disable", "1:65535", or comma ports/ranges
+	TCPProxyDropPorts    string `json:"tcp_proxy_drop_ports,omitempty"`   // "disable", "1:65535", or comma ports/ranges
+	UDPProxyDropPorts    string `json:"udp_proxy_drop_ports,omitempty"`   // "443" (QUIC default), "disable", or ports/ranges
+	BlockIPv6            *bool  `json:"block_ipv6,omitempty"`             // default true
+	BlockDoT             *bool  `json:"block_dot,omitempty"`              // default true
+	DisableTetherOffload *bool  `json:"disable_tether_offload,omitempty"` // default true
+}
+
+// EffectiveProxyMethod returns normalized interception mode ("auto", "tproxy", or "redirect").
+func (f ForwardingConfig) EffectiveProxyMethod() string {
+	m, ok := NormalizeProxyMethod(f.ProxyMethod)
+	if !ok {
+		return "auto"
+	}
+	return m
+}
+
+// IsBlockIPv6 reports whether IPv6 leak blocking is enabled (defaults to true).
+func (f ForwardingConfig) IsBlockIPv6() bool {
+	if f.BlockIPv6 == nil {
+		return DisableIPv6
+	}
+	return *f.BlockIPv6
+}
+
+// IsBlockDoT reports whether port 853 Private DNS (DoT) blocking is enabled when DNS Redirect is on (defaults to true).
+func (f ForwardingConfig) IsBlockDoT() bool {
+	if f.BlockDoT == nil {
+		return true
+	}
+	return *f.BlockDoT
+}
+
+// IsDisableTetherOffload reports whether Android 12+ hardware tether offload bypass is enabled (defaults to true).
+func (f ForwardingConfig) IsDisableTetherOffload() bool {
+	if f.DisableTetherOffload == nil {
+		return true
+	}
+	return *f.DisableTetherOffload
+}
+
+// NormalizeProxyMethod validates Netfilter interception mode ("auto", "tproxy", "redirect").
+func NormalizeProxyMethod(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto", true
+	case "tproxy":
+		return "tproxy", true
+	case "redirect":
+		return "redirect", true
+	}
+	return "auto", false
+}
+
+// NormalizePortSpec parses Passwall-style port/range expressions ("disable", "all", "1:65535", "22,500,1000:2000").
+func NormalizePortSpec(raw, defaultSpec string) (string, []string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		if strings.TrimSpace(defaultSpec) == "" || strings.EqualFold(strings.TrimSpace(defaultSpec), "disable") {
+			return "disable", nil, true
+		}
+		return NormalizePortSpec(defaultSpec, "disable")
+	}
+	switch s {
+	case "disable", "off", "none":
+		return "disable", nil, true
+	case "all", "1:65535", "1-65535":
+		return "1:65535", []string{"1:65535"}, true
+	}
+
+	parts := strings.Split(s, ",")
+	seen := map[string]bool{}
+	var tokens []string
+	for _, p := range parts {
+		tok := strings.TrimSpace(strings.ReplaceAll(p, "-", ":"))
+		if tok == "" {
+			continue
+		}
+		if strings.Contains(tok, ":") {
+			bounds := strings.Split(tok, ":")
+			if len(bounds) != 2 {
+				return "", nil, false
+			}
+			a, okA := parseBoundedInt(bounds[0], 1, 65535)
+			b, okB := parseBoundedInt(bounds[1], 1, 65535)
+			if !okA || !okB || a > b {
+				return "", nil, false
+			}
+			tok = fmt.Sprintf("%d:%d", a, b)
+		} else {
+			n, okN := parseBoundedInt(tok, 1, 65535)
+			if !okN {
+				return "", nil, false
+			}
+			tok = fmt.Sprintf("%d", n)
+		}
+		if !seen[tok] {
+			seen[tok] = true
+			tokens = append(tokens, tok)
+			if len(tokens) > 32 {
+				return "", nil, false
+			}
+		}
+	}
+	if len(tokens) == 0 {
+		return "disable", nil, true
+	}
+	return strings.Join(tokens, ","), tokens, true
+}
+
+// SanitizeForwardingConfig normalizes ForwardingConfig fields and defaults.
+func SanitizeForwardingConfig(f *ForwardingConfig) {
+	if f == nil {
+		return
+	}
+	if m, ok := NormalizeProxyMethod(f.ProxyMethod); ok {
+		f.ProxyMethod = m
+	} else {
+		f.ProxyMethod = "auto"
+	}
+	if norm, _, ok := NormalizePortSpec(f.TCPNoRedirPorts, "disable"); ok {
+		f.TCPNoRedirPorts = norm
+	} else {
+		f.TCPNoRedirPorts = "disable"
+	}
+	if norm, _, ok := NormalizePortSpec(f.UDPNoRedirPorts, "disable"); ok {
+		f.UDPNoRedirPorts = norm
+	} else {
+		f.UDPNoRedirPorts = "disable"
+	}
+	if norm, _, ok := NormalizePortSpec(f.TCPProxyDropPorts, "disable"); ok {
+		f.TCPProxyDropPorts = norm
+	} else {
+		f.TCPProxyDropPorts = "disable"
+	}
+	defaultUDP := "disable"
+	if BlockQUIC {
+		defaultUDP = "443"
+	}
+	if norm, _, ok := NormalizePortSpec(f.UDPProxyDropPorts, defaultUDP); ok {
+		f.UDPProxyDropPorts = norm
+	} else {
+		f.UDPProxyDropPorts = defaultUDP
+	}
+	if f.BlockIPv6 == nil {
+		v := DisableIPv6
+		f.BlockIPv6 = &v
+	}
+	if f.BlockDoT == nil {
+		v := true
+		f.BlockDoT = &v
+	}
+	if f.DisableTetherOffload == nil {
+		v := true
+		f.DisableTetherOffload = &v
+	}
+}
+
+// XraySettings configures Xray-core logging, sniffing, TLS fragment, and connection buffer size.
+type XraySettings struct {
+	LogLevel             string   `json:"log_level,omitempty"`              // "", "none", "error", "warning", "info", "debug"
+	SniffingEnabled      *bool    `json:"sniffing_enabled,omitempty"`       // default true
+	SniffingOverrideDest bool     `json:"sniffing_override_dest,omitempty"` // false => routeOnly: true
+	ExcludedDomains      []string `json:"excluded_domains"`                 // omitted/excluded from sniffing dest override
+	Fragment             bool     `json:"fragment,omitempty"`               // enable finalmask TLS fragment
+	FragmentPackets      string   `json:"fragment_packets,omitempty"`       // "tlshello", "1-1", "1-2", "1-3", "1-5", or "A-B"
+	FragmentLengths      string   `json:"fragment_lengths,omitempty"`       // e.g. "3-5,6-8,10-20"
+	FragmentDelays       string   `json:"fragment_delays,omitempty"`        // e.g. "10-20"
+	FragmentMaxSplit     string   `json:"fragment_max_split,omitempty"`     // e.g. "3-6"
+	BufferSize           int      `json:"buffer_size,omitempty"`            // KiB per connection (0 = Xray default)
+}
+
+// IsSniffingEnabled reports whether protocol sniffing is enabled on inbounds (defaults to true).
+func (x XraySettings) IsSniffingEnabled() bool {
+	if x.SniffingEnabled == nil {
+		return true
+	}
+	return *x.SniffingEnabled
+}
+
+// NormalizeXrayLogLevel validates Xray loglevel strings (empty means preserve base config).
+func NormalizeXrayLogLevel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default":
+		return "", true
+	case "none", "error", "warning", "info", "debug":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	}
+	return "", false
+}
+
+// IsValidRangeSpec checks whether s is an integer ("10") or inclusive range ("3-5") within [minVal, maxVal].
+func IsValidRangeSpec(raw string, minVal, maxVal int) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "-") {
+		parts := strings.Split(s, "-")
+		if len(parts) != 2 {
+			return "", false
+		}
+		a, okA := parseRangeNumber(parts[0], minVal, maxVal)
+		b, okB := parseRangeNumber(parts[1], minVal, maxVal)
+		if !okA || !okB || a > b {
+			return "", false
+		}
+		return fmt.Sprintf("%d-%d", a, b), true
+	}
+	n, okN := parseRangeNumber(s, minVal, maxVal)
+	if !okN {
+		return "", false
+	}
+	return fmt.Sprintf("%d", n), true
+}
+
+func parseRangeNumber(s string, minVal, maxVal int) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 6 {
+		return 0, false
+	}
+	val := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		val = val*10 + int(s[i]-'0')
+	}
+	if val < minVal || val > maxVal {
+		return 0, false
+	}
+	return val, true
+}
+
+// NormalizeFragmentPackets validates fragment packets mode ("tlshello" or N / A-B).
+func NormalizeFragmentPackets(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return "tlshello", true
+	}
+	if s == "tlshello" {
+		return s, true
+	}
+	return IsValidRangeSpec(s, 1, 1000)
+}
+
+// NormalizeFragmentRangeList validates comma-separated integer/range lists like "3-5,6-8,10-20".
+func NormalizeFragmentRangeList(raw, defaultVal string, minVal, maxVal int) ([]string, string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		s = defaultVal
+	}
+	parts := strings.Split(s, ",")
+	var clean []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		tok, ok := IsValidRangeSpec(p, minVal, maxVal)
+		if !ok {
+			return nil, "", false
+		}
+		clean = append(clean, tok)
+		if len(clean) > 16 {
+			return nil, "", false
+		}
+	}
+	if len(clean) == 0 {
+		return NormalizeFragmentRangeList(defaultVal, defaultVal, minVal, maxVal)
+	}
+	return clean, strings.Join(clean, ","), true
+}
+
+// SanitizeXraySettings normalizes XraySettings fields and defaults.
+func SanitizeXraySettings(x *XraySettings) {
+	if x == nil {
+		return
+	}
+	if lvl, ok := NormalizeXrayLogLevel(x.LogLevel); ok {
+		x.LogLevel = lvl
+	} else {
+		x.LogLevel = ""
+	}
+	if x.SniffingEnabled == nil {
+		v := true
+		x.SniffingEnabled = &v
+	}
+	if x.ExcludedDomains == nil {
+		x.ExcludedDomains = []string{}
+	} else {
+		clean := make([]string, 0, len(x.ExcludedDomains))
+		seen := map[string]bool{}
+		for _, dom := range x.ExcludedDomains {
+			d := strings.TrimSpace(dom)
+			if d != "" && !seen[d] {
+				seen[d] = true
+				clean = append(clean, d)
+			}
+		}
+		x.ExcludedDomains = clean
+	}
+	if pkt, ok := NormalizeFragmentPackets(x.FragmentPackets); ok {
+		x.FragmentPackets = pkt
+	} else {
+		x.FragmentPackets = "tlshello"
+	}
+	if _, joined, ok := NormalizeFragmentRangeList(x.FragmentLengths, "3-5,6-8,10-20", 1, 65535); ok {
+		x.FragmentLengths = joined
+	} else {
+		x.FragmentLengths = "3-5,6-8,10-20"
+	}
+	if _, joined, ok := NormalizeFragmentRangeList(x.FragmentDelays, "10-20", 0, 60000); ok {
+		x.FragmentDelays = joined
+	} else {
+		x.FragmentDelays = "10-20"
+	}
+	if ms, ok := IsValidRangeSpec(strings.TrimSpace(x.FragmentMaxSplit), 1, 1024); ok {
+		x.FragmentMaxSplit = ms
+	} else {
+		x.FragmentMaxSplit = "3-6"
+	}
+	if x.BufferSize < 0 {
+		x.BufferSize = 0
+	} else if x.BufferSize > 65536 {
+		x.BufferSize = 65536
+	}
+}
+
 // PanelState holds all persisted daemon, routing, subscription, DNS, geo, and node state.
 type PanelState struct {
-	ProxyMode          string        `json:"proxy_mode"` // "rule", "global", "direct"
-	ActiveNode         string        `json:"active_node"`
-	SubURL             string        `json:"sub_url"`
-	SubInsecure        bool          `json:"sub_insecure"`      // Ignore SSL/TLS cert errors
-	AutoUpdateHours    int           `json:"auto_update_hours"` // 0 = disabled
-	LastSubUpdate      string        `json:"last_sub_update"`
-	Subscriptions      []SubProfile  `json:"subscriptions,omitempty"`
-	AppFilterMode      string        `json:"app_filter_mode"` // "bypass" or "proxy"
-	SelectedUIDs       []int         `json:"selected_uids"`
-	LocalhostProxy     bool          `json:"localhost_proxy"`      // Proxy local device (default true)
-	AllowInsecureVless bool          `json:"allow_insecure_vless"` // Ignore Xray VLESS without TLS/encryption error via local bridge
-	DNS                DNSConfig     `json:"dns"`
-	Geo                GeoConfig     `json:"geo"`
-	Delay              DelayConfig   `json:"delay"`
-	Nodes              []NodeProfile `json:"nodes"`
+	ProxyMode          string           `json:"proxy_mode"` // "rule", "global", "direct"
+	ActiveNode         string           `json:"active_node"`
+	SubURL             string           `json:"sub_url"`
+	SubInsecure        bool             `json:"sub_insecure"`      // Ignore SSL/TLS cert errors
+	AutoUpdateHours    int              `json:"auto_update_hours"` // 0 = disabled
+	LastSubUpdate      string           `json:"last_sub_update"`
+	Subscriptions      []SubProfile     `json:"subscriptions,omitempty"`
+	AppFilterMode      string           `json:"app_filter_mode"` // "bypass" or "proxy"
+	SelectedUIDs       []int            `json:"selected_uids"`
+	LocalhostProxy     bool             `json:"localhost_proxy"`      // Proxy local device (default true)
+	AllowInsecureVless bool             `json:"allow_insecure_vless"` // Ignore Xray VLESS without TLS/encryption error via local bridge
+	DNS                DNSConfig        `json:"dns"`
+	Geo                GeoConfig        `json:"geo"`
+	Delay              DelayConfig      `json:"delay"`
+	Forwarding         ForwardingConfig `json:"forwarding"`
+	Xray               XraySettings     `json:"xray"`
+	Nodes              []NodeProfile    `json:"nodes"`
 }
 
 // BackupBundle represents a full JSON export of panel state and base Xray configuration.
