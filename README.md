@@ -2,6 +2,17 @@
 
 [English](README.md) | [فارسی](README_FA.md)
 
+<p align="left">
+  <a href="https://github.com/Incognito-Coder/passwall-android/releases/latest"><img src="https://img.shields.io/github/v/release/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Release&color=1f6feb" alt="Latest Release"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/releases"><img src="https://img.shields.io/github/downloads/Incognito-Coder/passwall-android/total?style=for-the-badge&logo=icloud&label=Downloads&color=2ea043" alt="Total Downloads"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Incognito-Coder/passwall-android/release.yml?style=for-the-badge&logo=githubactions&label=Build" alt="Build Status"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/stargazers"><img src="https://img.shields.io/github/stars/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Stars&color=d29922" alt="GitHub Stars"></a>
+  <img src="https://img.shields.io/badge/Android-6.0--17-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0 to 17">
+  <img src="https://img.shields.io/badge/Arch-arm64--v8a%20%7C%20armeabi--v7a-6e7681?style=for-the-badge" alt="Architectures">
+  <img src="https://img.shields.io/badge/Core-Xray--core%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core + Go 1.23">
+  <a href="#donations--support"><img src="https://img.shields.io/badge/Donate-TON%20%7C%20GRAM%20%7C%20USDT(TON)-0098ea?style=for-the-badge&logo=ton&logoColor=white" alt="Donate TON, GRAM, or USDT"></a>
+</p>
+
 OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 17 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core` and an embedded ES5 web dashboard.
 
 > **Project Origin & Disclaimer:**  
@@ -47,7 +58,7 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
     </td>
     <td align="center" width="50%" valign="top">
       <strong>Mobile Browser View (390px)</strong><br>
-      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="160">
     </td>
   </tr>
   <tr>
@@ -266,6 +277,17 @@ su -c passwall update-geo                  # Update geoip.dat & geosite.dat from
 su -c passwall update-geo fdeghy           # Switch to FDeghy/Iran-v2ray-rules and update
 su -c passwall update-geo chocolate4u      # Switch to Chocolate4U/Iran-v2ray-rules and update
 ```
+
+## Donations & Support
+
+If Passwall Android is helpful to you, donations in **GRAM**, **USDT (TON)**, or **TON** via the **TON Network** are gratefully appreciated:
+
+- **Network:** TON (`The Open Network`) — **GRAM**, **USDT (TON)**, **TON**
+- **TON Wallet Address:**
+  ```text
+  UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl
+  ```
+- **Quick Links:** [Send via Tonkeeper](https://app.tonkeeper.com/transfer/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl) | [View on Tonviewer](https://tonviewer.com/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl)
 
 ## Author
 

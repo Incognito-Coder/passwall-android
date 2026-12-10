@@ -4,7 +4,18 @@
 
 [English](README.md) | [فارسی](README_FA.md)
 
-ماژول پروکسی شفاف مشابه Passwall لینوکس/OpenWrt برای سیستم‌عامل اندروید ۶.۰ تا ۱۶ (معماری‌های `armeabi-v7a` و `arm64-v8a`) بر پایه هسته قدرتمند `xray-core` به همراه پنل کاربری وب (داشبورد ES5).
+<div dir="ltr" align="right">
+  <a href="https://github.com/Incognito-Coder/passwall-android/releases/latest"><img src="https://img.shields.io/github/v/release/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Release&color=1f6feb" alt="Latest Release"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/releases"><img src="https://img.shields.io/github/downloads/Incognito-Coder/passwall-android/total?style=for-the-badge&logo=icloud&label=Downloads&color=2ea043" alt="Total Downloads"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/Incognito-Coder/passwall-android/release.yml?style=for-the-badge&logo=githubactions&label=Build" alt="Build Status"></a>
+  <a href="https://github.com/Incognito-Coder/passwall-android/stargazers"><img src="https://img.shields.io/github/stars/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Stars&color=d29922" alt="GitHub Stars"></a>
+  <img src="https://img.shields.io/badge/Android-6.0--17-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0 to 17">
+  <img src="https://img.shields.io/badge/Arch-arm64--v8a%20%7C%20armeabi--v7a-6e7681?style=for-the-badge" alt="Architectures">
+  <img src="https://img.shields.io/badge/Core-Xray--core%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core + Go 1.23">
+  <a href="#حمایت-مالی-ton-network"><img src="https://img.shields.io/badge/Donate-TON%20%7C%20GRAM%20%7C%20USDT(TON)-0098ea?style=for-the-badge&logo=ton&logoColor=white" alt="Donate TON, GRAM, or USDT"></a>
+</div>
+
+ماژول پروکسی شفاف مشابه Passwall لینوکس/OpenWrt برای سیستم‌عامل اندروید ۶.۰ تا ۱۷ (معماری‌های `armeabi-v7a` و `arm64-v8a`) بر پایه هسته قدرتمند `xray-core` به همراه پنل کاربری وب (داشبورد ES5).
 
 > **درباره پروژه و سلب مسئولیت:**  
 > نام و ایده کلی این پروژه از ابزار پروکسی شفاف **Passwall** در سیستم‌عامل OpenWrt الهام گرفته شده است. با این حال، این پروژه کاملاً مستقل بوده و هیچ وابستگی کدی به OpenWrt Passwall ندارد؛ بلکه به طور اختصاصی از پایه با زبان Go برای اندروید و محیط‌های روت Magisk و KernelSU طراحی و پیاده‌سازی شده است.
@@ -52,7 +63,7 @@
     </td>
     <td align="center" width="50%" valign="top">
       <strong>نمای موبایل در مرورگر اندروید</strong><br>
-      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="280">
+      <img src="docs/screenshots/dashboard-mobile-dark.png" alt="Passwall Android Mobile View" width="160">
     </td>
   </tr>
   <tr>
@@ -299,6 +310,25 @@ su -c passwall update-geo chocolate4u  # تغییر منبع به Chocolate4U/Ir
 
 مسیر لاگ‌ها: `/data/adb/passwall-android.log`  
 مسیر ذخیره‌سازی دائمی تنظیمات: `/data/adb/passwall/`
+
+---
+
+## حمایت مالی (TON Network)
+
+اگر این پروژه برای شما مفید بوده است، می‌توانید از طریق **شبکه TON** با ارزهای **GRAM**، **USDT (TON)** یا **TON** از توسعه آن حمایت کنید:
+
+- **شبکه انتقال:** TON (`The Open Network`) — پشتیبانی از **GRAM**، **USDT (TON)** و **TON**
+- **آدرس کیف پول TON:**
+
+<div dir="ltr" align="left">
+
+```text
+UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl
+```
+
+</div>
+
+- **لینک‌های سریع:** [ارسال با Tonkeeper](https://app.tonkeeper.com/transfer/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl) | [مشاهده در Tonviewer](https://tonviewer.com/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl)
 
 ---
 
