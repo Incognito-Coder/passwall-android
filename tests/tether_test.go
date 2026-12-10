@@ -228,12 +228,15 @@ func TestApiTetherClientsEndpointAndUI(t *testing.T) {
 		`id="clientFilter-all"`,
 		`id="clientFilter-hotspot"`,
 		`id="clientFilter-usb"`,
+		`id="btnFlushClients"`,
 	})
 	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
 		`function loadClients()`,
+		`function flushClients()`,
 		`function renderClients()`,
 		`function setClientFilter(`,
 		`/api/clients`,
+		`/api/clients/flush`,
 		`name === "clients"`,
 	})
 }
@@ -283,5 +286,175 @@ func TestTetherDiscoveryEdgeCasesInactiveBridgedAndIPv6Only(t *testing.T) {
 	cl := snap.Clients[0]
 	if cl.Interface != "ncm0" || cl.IP != "" || cl.IPv6 != "fe80::22:33ff:fe44:5566" {
 		t.Fatalf("expected IPv6-only client stored cleanly in IPv6 field, got %+v", cl)
+	}
+}
+
+func TestFlushDisconnectedTetherClientsAndReconnection(t *testing.T) {
+	tmpDir := setupIsolatedTestEnv(t)
+
+	_ = os.MkdirAll(filepath.Join(app.SysClassNetDir, "ap0"), 0755)
+	_ = os.WriteFile(filepath.Join(app.SysClassNetDir, "ap0", "flags"), []byte("0x1003\n"), 0644)
+	_ = os.WriteFile(app.ProcNetRoutePath, []byte("Iface\tDestination\tGateway\tFlags\nrmnet0\t00000000\t0100000A\t0003\n"), 0644)
+
+	arpLines := []string{
+		"IP address       HW type     Flags       HW address            Mask     Device",
+		"192.168.43.10    0x1         0x2         aa:bb:cc:00:00:01     *        ap0", // REACHABLE active
+		"192.168.43.11    0x1         0x2         aa:bb:cc:00:00:02     *        ap0", // STALE + hostapd -> Active sleeping Wi-Fi
+		"192.168.43.20    0x1         0x2         aa:bb:cc:00:00:03     *        ap0", // STALE (not in hostapd) -> Idle disconnected
+	}
+	_ = os.WriteFile(app.ProcNetArpPath, []byte(strings.Join(arpLines, "\n")+"\n"), 0644)
+
+	leaseDir := filepath.Join(tmpDir, "leases")
+	_ = os.MkdirAll(leaseDir, 0755)
+	_ = os.WriteFile(filepath.Join(leaseDir, "dnsmasq.leases"), []byte(strings.Join([]string{
+		"0 aa:bb:cc:00:00:01 192.168.43.10 ActivePhone *",
+		"0 aa:bb:cc:00:00:02 192.168.43.11 SleepingTab *",
+		"0 aa:bb:cc:00:00:03 192.168.43.20 LeftLaptop *",
+		"4102444800 aa:bb:cc:00:00:04 192.168.43.30 LeaseGhost *",
+	}, "\n")+"\n"), 0644)
+
+	neighMap := map[string]string{
+		"192.168.43.10":            "192.168.43.10 dev ap0 lladdr aa:bb:cc:00:00:01 REACHABLE",
+		"192.168.43.11":            "192.168.43.11 dev ap0 lladdr aa:bb:cc:00:00:02 STALE",
+		"192.168.43.20":            "192.168.43.20 dev ap0 lladdr aa:bb:cc:00:00:03 STALE",
+		"fe80::20":                 "fe80::20 dev ap0 lladdr aa:bb:cc:00:00:03 STALE",
+		"192.168.43.99":            "192.168.43.99 dev ap0 lladdr aa:bb:cc:00:00:99 FAILED", // hidden kernel ghost
+	}
+	hostapdDir := filepath.Join(tmpDir, "hostapd")
+	hostapdBin := filepath.Join(tmpDir, "hostapd_cli")
+	_ = os.MkdirAll(hostapdDir, 0755)
+	_ = os.WriteFile(filepath.Join(hostapdDir, "ap0"), []byte{}, 0644)
+	_ = os.WriteFile(hostapdBin, []byte("#!/bin/sh\n"), 0755)
+
+	origHostapdDirs := sys.DefaultHostapdSocketDirs
+	origHostapdBins := sys.DefaultHostapdBinaries
+	sys.DefaultHostapdSocketDirs = []string{hostapdDir}
+	sys.DefaultHostapdBinaries = []string{hostapdBin}
+	t.Cleanup(func() {
+		sys.DefaultHostapdSocketDirs = origHostapdDirs
+		sys.DefaultHostapdBinaries = origHostapdBins
+	})
+
+	hostapdList := "aa:bb:cc:00:00:01\naa:bb:cc:00:00:02\n"
+	var delCalls []string
+	app.TetherCmdRunner = func(timeout time.Duration, name string, args ...string) (string, error) {
+		if name == hostapdBin {
+			return hostapdList, nil
+		}
+		if name == "ip" && len(args) >= 5 && args[0] == "neigh" && args[1] == "del" {
+			ipDel := args[2]
+			delCalls = append(delCalls, ipDel+"@"+args[4])
+			delete(neighMap, ipDel)
+			// Simulate Linux kernel removing entry from /proc/net/arp too
+			var keptArp []string
+			for _, line := range strings.Split(func() string {
+				b, _ := os.ReadFile(app.ProcNetArpPath)
+				return string(b)
+			}(), "\n") {
+				if line == "" || strings.HasPrefix(line, ipDel+" ") {
+					continue
+				}
+				keptArp = append(keptArp, line)
+			}
+			_ = os.WriteFile(app.ProcNetArpPath, []byte(strings.Join(keptArp, "\n")+"\n"), 0644)
+			return "", nil
+		}
+		key := name + " " + strings.Join(args, " ")
+		switch key {
+		case "ip -o link show":
+			return "10: ap0: <BROADCAST,MULTICAST,UP,LOWER_UP> state UP\n", nil
+		case "ip -o -4 addr show":
+			return "10: ap0    inet 192.168.43.1/24 brd 192.168.43.255 scope global ap0\n", nil
+		case "ip neigh show":
+			var lines []string
+			for _, row := range neighMap {
+				lines = append(lines, row)
+			}
+			return strings.Join(lines, "\n") + "\n", nil
+		}
+		return "", nil
+	}
+
+	mux := app.BuildWebMux()
+
+	// 1. Before flush: verify STALE without hostapd is Idle (even with /proc/net/arp 0x2) and sleeping STALE+hostapd is Active.
+	rrPre := httptest.NewRecorder()
+	mux.ServeHTTP(rrPre, httptest.NewRequest(http.MethodGet, "/api/clients", nil))
+	if rrPre.Code != http.StatusOK {
+		t.Fatalf("GET /api/clients failed: %d", rrPre.Code)
+	}
+	var preSnap domain.TetherClientsSnapshot
+	_ = json.Unmarshal(rrPre.Body.Bytes(), &preSnap)
+	if preSnap.TotalCount != 4 {
+		t.Fatalf("expected 4 visible clients before flush (ActivePhone, SleepingTab, LeftLaptop, LeaseGhost), got %d: %+v", preSnap.TotalCount, preSnap.Clients)
+	}
+	statusByIP := map[string]string{}
+	for _, cl := range preSnap.Clients {
+		statusByIP[cl.IP] = cl.Status
+	}
+	if statusByIP["192.168.43.10"] != "Active" || statusByIP["192.168.43.11"] != "Active" {
+		t.Errorf("expected reachable + hostapd-associated STALE clients Active, got %v", statusByIP)
+	}
+	if statusByIP["192.168.43.20"] != "Idle" {
+		t.Errorf("expected /proc/net/arp 0x2 + STALE (absent from hostapd) to be Idle, got %q", statusByIP["192.168.43.20"])
+	}
+	if statusByIP["192.168.43.30"] != "Lease" {
+		t.Errorf("expected DHCP-only ghost to be Lease, got %q", statusByIP["192.168.43.30"])
+	}
+
+	// 2. Method guard: GET /api/clients/flush returns 405.
+	rrGetFlush := httptest.NewRecorder()
+	mux.ServeHTTP(rrGetFlush, httptest.NewRequest(http.MethodGet, "/api/clients/flush", nil))
+	if rrGetFlush.Code != http.StatusMethodNotAllowed {
+		t.Errorf("expected 405 on GET /api/clients/flush, got %d", rrGetFlush.Code)
+	}
+
+	// 3. POST /api/clients/flush purges LeftLaptop (IPv4+IPv6 + lease), LeaseGhost (lease), and FAILED 43.99 (neighbor), keeping ActivePhone + SleepingTab.
+	rrFlush := httptest.NewRecorder()
+	mux.ServeHTTP(rrFlush, httptest.NewRequest(http.MethodPost, "/api/clients/flush", strings.NewReader("{}")))
+	if rrFlush.Code != http.StatusOK {
+		t.Fatalf("POST /api/clients/flush failed: %d: %s", rrFlush.Code, rrFlush.Body.String())
+	}
+	var flushRes domain.TetherFlushResult
+	if err := json.Unmarshal(rrFlush.Body.Bytes(), &flushRes); err != nil {
+		t.Fatalf("unmarshal flush response: %v", err)
+	}
+	if flushRes.ActiveKept != 2 || flushRes.RemovedCount != 2 || flushRes.FlushedLeases != 2 || flushRes.FlushedNeighbors != 3 {
+		t.Fatalf("unexpected flush counts: %+v (delCalls=%v)", flushRes, delCalls)
+	}
+	for _, dc := range delCalls {
+		if strings.HasPrefix(dc, "192.168.43.10@") || strings.HasPrefix(dc, "192.168.43.11@") {
+			t.Errorf("must not delete neighbor entry of active client: %s", dc)
+		}
+	}
+	if flushRes.Snapshot.TotalCount != 2 {
+		t.Fatalf("expected 2 remaining active clients after flush, got %+v", flushRes.Snapshot.Clients)
+	}
+
+	// 4. Refreshing /api/clients keeps flushed lease-only entries suppressed even though dnsmasq.leases still holds them.
+	rrAfter := httptest.NewRecorder()
+	mux.ServeHTTP(rrAfter, httptest.NewRequest(http.MethodGet, "/api/clients", nil))
+	var afterSnap domain.TetherClientsSnapshot
+	_ = json.Unmarshal(rrAfter.Body.Bytes(), &afterSnap)
+	if afterSnap.TotalCount != 2 {
+		t.Fatalf("expected flushed disconnected clients to stay hidden on refresh, got %+v", afterSnap.Clients)
+	}
+
+	// 5. Simulate LeftLaptop reconnecting later -> becomes Active immediately and auto-clears from FlushedClientsFile.
+	neighMap["192.168.43.20"] = "192.168.43.20 dev ap0 lladdr aa:bb:cc:00:00:03 REACHABLE"
+	hostapdList += "aa:bb:cc:00:00:03\n"
+	rrReconn := httptest.NewRecorder()
+	mux.ServeHTTP(rrReconn, httptest.NewRequest(http.MethodGet, "/api/clients", nil))
+	var reconnSnap domain.TetherClientsSnapshot
+	_ = json.Unmarshal(rrReconn.Body.Bytes(), &reconnSnap)
+	if reconnSnap.TotalCount != 3 {
+		t.Fatalf("expected reconnected client to appear immediately, got %+v", reconnSnap.Clients)
+	}
+	rawFlushed, err := os.ReadFile(app.FlushedClientsFile)
+	if err != nil {
+		t.Fatalf("expected flushed_clients.json to retain LeaseGhost, read err: %v", err)
+	}
+	if strings.Contains(string(rawFlushed), "192.168.43.20") || !strings.Contains(string(rawFlushed), "192.168.43.30") {
+		t.Errorf("expected reconnected 192.168.43.20 cleared while 192.168.43.30 stays suppressed, got:\n%s", string(rawFlushed))
 	}
 }

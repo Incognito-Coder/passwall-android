@@ -3,6 +3,8 @@ var cachedNodes = [];
 var cachedSubs = [];
 var cachedClientsData = null;
 var clientFilterType = "all";
+var clientsReqSeq = 0;
+var flushingClients = false;
 var selectedUIDMap = {};
 var subInitialized = false;
 var dnsInitialized = false;
@@ -1800,14 +1802,67 @@ function formatClientSourceTag(src) {
 }
 
 function loadClients() {
+  if (flushingClients) { return; }
+  var seq = ++clientsReqSeq;
   req("GET", "/api/clients", null, function (code, text) {
-    if (code !== 200) { return; }
+    if (seq !== clientsReqSeq || flushingClients || code !== 200) { return; }
     try {
       cachedClientsData = JSON.parse(text);
     } catch (e) {
       return;
     }
     renderClients();
+  });
+}
+
+function flushClients() {
+  if (flushingClients) { return; }
+  flushingClients = true;
+  clientsReqSeq++;
+  var btn = document.getElementById("btnFlushClients");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "Flushing...";
+  }
+  req("POST", "/api/clients/flush", {}, function (code, text) {
+    flushingClients = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = "Flush Not Connected";
+    }
+    if (code !== 200) {
+      var errMsg = text;
+      try { errMsg = JSON.parse(text).error || text; } catch (e) { }
+      showMsg("Flush failed: " + (errMsg || ("HTTP " + code)));
+      return;
+    }
+    var d = {};
+    try {
+      d = JSON.parse(text);
+    } catch (e) {
+      showMsg("Invalid response from server");
+      return;
+    }
+    if (d.snapshot) {
+      cachedClientsData = d.snapshot;
+      renderClients();
+    } else {
+      loadClients();
+    }
+    var removed = d.removed_count || 0;
+    var activeKept = d.active_kept || 0;
+    if (d.errors && d.errors.length) {
+      showMsg("Flushed " + removed + " client(s) with warnings: " + d.errors.join("; "));
+      return;
+    }
+    if (removed > 0 || (d.flushed_neighbors || 0) > 0 || (d.flushed_leases || 0) > 0) {
+      var countMsg = removed > 0
+        ? (removed + " not-connected client" + (removed === 1 ? "" : "s"))
+        : ((d.flushed_neighbors || 0) + " stale neighbor entry(s)");
+      showMsg("Flushed " + countMsg + (activeKept > 0 ? (" (" + activeKept + " active kept)") : "") + ".");
+    } else {
+      showMsg("No not-connected clients to flush.");
+    }
   });
 }
 

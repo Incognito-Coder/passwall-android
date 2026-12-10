@@ -2,6 +2,8 @@ package sys
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"passwall-droid/internal/domain"
@@ -20,16 +23,17 @@ type TetherCommandRunner func(timeout time.Duration, name string, args ...string
 
 // TetherDiscoveryConfig specifies filesystem paths and command runner used to inspect tethered clients.
 type TetherDiscoveryConfig struct {
-	ProcNetDevPath   string
-	ProcNetRoutePath string
-	ProcNetArpPath   string
-	SysClassNetDir   string
-	DHCPLeaseGlobs   []string
-	HostapdDirs      []string
-	HostapdBins      []string
-	CmdTimeout       time.Duration
-	Now              func() time.Time
-	RunCommand       TetherCommandRunner
+	ProcNetDevPath    string
+	ProcNetRoutePath  string
+	ProcNetArpPath    string
+	SysClassNetDir    string
+	DHCPLeaseGlobs    []string
+	HostapdDirs       []string
+	HostapdBins       []string
+	FlushedLeasesFile string
+	CmdTimeout        time.Duration
+	Now               func() time.Time
+	RunCommand        TetherCommandRunner
 }
 
 // DefaultHostapdSocketDirs lists common Android 6-17+ hostapd control socket directories.
@@ -70,6 +74,7 @@ type TetherRawInputs struct {
 	DHCPLeasesRaw []string
 	IWDevOut      string
 	HostapdSTAOut map[string]string // interface (or "" default) -> raw list_sta output
+	FlushedLeases []domain.FlushedTetherLease
 }
 
 // SysNetInfo captures interface UP state read from /sys/class/net.
@@ -160,11 +165,182 @@ func (c TetherDiscoveryConfig) withDefaults() TetherDiscoveryConfig {
 	return c
 }
 
+var (
+	flushedLeasesMu sync.Mutex
+	flushTetherMu   sync.Mutex
+)
+
 // DiscoverTetherClients inspects local Android/Linux network state to return active tethering interfaces and clients.
 func DiscoverTetherClients(cfg TetherDiscoveryConfig) domain.TetherClientsSnapshot {
 	c := cfg.withDefaults()
 	inputs := collectTetherDiscoveryInputs(c)
-	return DiscoverTetherClientsFromRaw(inputs)
+
+	var flushed []domain.FlushedTetherLease
+	var prunedChanged bool
+	if c.FlushedLeasesFile != "" {
+		flushed, prunedChanged = loadAndPruneFlushedLeases(c.FlushedLeasesFile, inputs.Now)
+		inputs.FlushedLeases = flushed
+	}
+
+	snap := DiscoverTetherClientsFromRaw(inputs)
+
+	if c.FlushedLeasesFile != "" && (prunedChanged || len(flushed) > 0) {
+		remaining, reactivated := clearReactivatedFlushedLeases(flushed, snap.Clients)
+		if prunedChanged || reactivated {
+			_ = saveFlushedLeases(c.FlushedLeasesFile, remaining)
+		}
+	}
+	return snap
+}
+
+// FlushDisconnectedTetherClients deletes kernel neighbor entries and suppresses stale DHCP leases for non-active clients.
+func FlushDisconnectedTetherClients(cfg TetherDiscoveryConfig) domain.TetherFlushResult {
+	flushTetherMu.Lock()
+	defer flushTetherMu.Unlock()
+
+	c := cfg.withDefaults()
+	inputs := collectTetherDiscoveryInputs(c)
+	if c.FlushedLeasesFile != "" {
+		flushed, _ := loadAndPruneFlushedLeases(c.FlushedLeasesFile, inputs.Now)
+		inputs.FlushedLeases = flushed
+	}
+
+	now := inputs.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	parsed := parseTetherDiscoveryInputs(inputs, now)
+	ifaces := resolveTetherInterfaces(inputs, parsed.apModes, parsed.linkUP, parsed.ipAddrs, parsed.arpEntries, parsed.neighEntries, parsed.leases)
+	clients := mergeTetherClients(ifaces, parsed.arpEntries, parsed.neighEntries, parsed.leases, inputs.HostapdSTAOut, inputs.FlushedLeases)
+
+	activeNeigh := map[string]bool{}
+	var disconnected []domain.TetherClient
+	res := domain.TetherFlushResult{}
+	for _, cl := range clients {
+		if cl.Status == "Active" {
+			res.ActiveKept++
+			if cl.IP != "" {
+				activeNeigh[cl.Interface+"|"+cl.IP] = true
+			}
+			if cl.IPv6 != "" {
+				activeNeigh[cl.Interface+"|"+cl.IPv6] = true
+			}
+		} else {
+			disconnected = append(disconnected, cl)
+		}
+	}
+
+	kernelHasNeigh := map[string]bool{}
+	for _, a := range parsed.arpEntries {
+		if a.Device != "" && a.IP != "" {
+			kernelHasNeigh[a.Device+"|"+a.IP] = true
+		}
+	}
+	for _, n := range parsed.neighEntries {
+		if n.Device != "" && n.IP != "" {
+			kernelHasNeigh[n.Device+"|"+n.IP] = true
+		}
+	}
+
+	attemptedDel := map[string]bool{}
+	errSeen := map[string]bool{}
+	recordErr := func(msg string) {
+		if msg != "" && !errSeen[msg] {
+			errSeen[msg] = true
+			res.Errors = append(res.Errors, msg)
+		}
+	}
+	deleteNeighbor := func(iface, ip string) bool {
+		if iface == "" || ip == "" {
+			return false
+		}
+		key := iface + "|" + ip
+		if activeNeigh[key] || attemptedDel[key] || !kernelHasNeigh[key] {
+			return false
+		}
+		attemptedDel[key] = true
+		out, err := c.RunCommand(c.CmdTimeout, "ip", "neigh", "del", ip, "dev", iface)
+		if err != nil {
+			if isBenignNeighDeleteError(out, err) {
+				return true
+			}
+			recordErr(fmt.Sprintf("ip neigh del %s dev %s: %v", ip, iface, err))
+			return false
+		}
+		res.FlushedNeighbors++
+		return true
+	}
+
+	leaseIndex := map[string]domain.FlushedTetherLease{}
+	for _, existing := range inputs.FlushedLeases {
+		leaseIndex[flushedLeaseKey(existing.MAC, existing.IP, existing.LeaseExpires)] = existing
+	}
+
+	for _, cl := range disconnected {
+		removed := false
+		if deleteNeighbor(cl.Interface, cl.IP) {
+			removed = true
+		}
+		if deleteNeighbor(cl.Interface, cl.IPv6) {
+			removed = true
+		}
+		if cl.MAC != "" && cl.IP != "" && (cl.LeaseExpires != "" || sliceHasString(cl.Sources, "dhcp_lease")) {
+			lKey := flushedLeaseKey(cl.MAC, cl.IP, cl.LeaseExpires)
+			if _, exists := leaseIndex[lKey]; !exists {
+				leaseIndex[lKey] = domain.FlushedTetherLease{
+					MAC:          strings.ToLower(strings.TrimSpace(cl.MAC)),
+					IP:           strings.TrimSpace(cl.IP),
+					LeaseExpires: strings.TrimSpace(cl.LeaseExpires),
+					FlushedAt:    now.Unix(),
+				}
+				res.FlushedLeases++
+			}
+			removed = true
+		}
+		if removed {
+			res.RemovedCount++
+		}
+	}
+
+	// Also purge raw FAILED/INCOMPLETE neighbor ghosts on active tethering interfaces that discovery already hid.
+	for _, n := range parsed.neighEntries {
+		meta, ok := ifaces[n.Device]
+		if !ok || n.IP == meta.SelfIP || n.IsRouter {
+			continue
+		}
+		if n.State == "FAILED" || n.State == "INCOMPLETE" {
+			deleteNeighbor(n.Device, n.IP)
+		}
+	}
+	for _, a := range parsed.arpEntries {
+		meta, ok := ifaces[a.Device]
+		if !ok || a.IP == meta.SelfIP {
+			continue
+		}
+		if !a.Complete {
+			deleteNeighbor(a.Device, a.IP)
+		}
+	}
+
+	if c.FlushedLeasesFile != "" {
+		mergedLeases := make([]domain.FlushedTetherLease, 0, len(leaseIndex))
+		for _, fl := range leaseIndex {
+			mergedLeases = append(mergedLeases, fl)
+		}
+		sort.Slice(mergedLeases, func(i, j int) bool {
+			if mergedLeases[i].IP != mergedLeases[j].IP {
+				return mergedLeases[i].IP < mergedLeases[j].IP
+			}
+			return mergedLeases[i].MAC < mergedLeases[j].MAC
+		})
+		if err := saveFlushedLeases(c.FlushedLeasesFile, mergedLeases); err != nil {
+			recordErr(fmt.Sprintf("save flushed leases: %v", err))
+		}
+	}
+
+	res.Snapshot = DiscoverTetherClients(cfg)
+	return res
 }
 
 func collectTetherDiscoveryInputs(c TetherDiscoveryConfig) TetherRawInputs {
@@ -317,7 +493,7 @@ func findHostapdBinary(candidates []string) string {
 		if bin == "" {
 			continue
 		}
-		if strings.Contains(bin, "/") {
+		if strings.ContainsRune(bin, '/') || strings.ContainsRune(bin, filepath.Separator) {
 			if info, err := os.Stat(bin); err == nil && !info.IsDir() {
 				return bin
 			}
@@ -362,13 +538,16 @@ func probeHostapdClients(c TetherDiscoveryConfig) map[string]string {
 	return out
 }
 
-// DiscoverTetherClientsFromRaw fuses raw interface, ARP, neighbor, DHCP, and hostapd outputs into sorted client telemetry.
-func DiscoverTetherClientsFromRaw(in TetherRawInputs) domain.TetherClientsSnapshot {
-	now := in.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
+type parsedTetherInputs struct {
+	apModes      map[string]bool
+	linkUP       map[string]bool
+	ipAddrs      map[string]ipAddrInfo
+	arpEntries   []ArpEntry
+	neighEntries []NeighEntry
+	leases       []DHCPLease
+}
 
+func parseTetherDiscoveryInputs(in TetherRawInputs, now time.Time) parsedTetherInputs {
 	apModes := ParseIWDevAP(in.IWDevOut)
 	for ifName := range in.HostapdSTAOut {
 		if ifName != "" {
@@ -376,20 +555,31 @@ func DiscoverTetherClientsFromRaw(in TetherRawInputs) domain.TetherClientsSnapsh
 		}
 	}
 
-	linkUP := ParseIPLinkUp(in.IPLinkOut)
-	ipAddrs := ParseIPv4Addrs(in.IPAddrOut)
-
-	arpEntries := ParseProcNetArp(in.ProcArpOut)
-	neighEntries := ParseIPNeigh(in.IPNeighOut)
-
 	var leases []DHCPLease
 	for _, rawLease := range in.DHCPLeasesRaw {
 		leases = append(leases, ParseDHCPLeases(rawLease, now)...)
 	}
 
-	ifaces := resolveTetherInterfaces(in, apModes, linkUP, ipAddrs, arpEntries, neighEntries, leases)
+	return parsedTetherInputs{
+		apModes:      apModes,
+		linkUP:       ParseIPLinkUp(in.IPLinkOut),
+		ipAddrs:      ParseIPv4Addrs(in.IPAddrOut),
+		arpEntries:   ParseProcNetArp(in.ProcArpOut),
+		neighEntries: ParseIPNeigh(in.IPNeighOut),
+		leases:       leases,
+	}
+}
 
-	clients := mergeTetherClients(ifaces, arpEntries, neighEntries, leases, in.HostapdSTAOut)
+// DiscoverTetherClientsFromRaw fuses raw interface, ARP, neighbor, DHCP, and hostapd outputs into sorted client telemetry.
+func DiscoverTetherClientsFromRaw(in TetherRawInputs) domain.TetherClientsSnapshot {
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	parsed := parseTetherDiscoveryInputs(in, now)
+	ifaces := resolveTetherInterfaces(in, parsed.apModes, parsed.linkUP, parsed.ipAddrs, parsed.arpEntries, parsed.neighEntries, parsed.leases)
+	clients := mergeTetherClients(ifaces, parsed.arpEntries, parsed.neighEntries, parsed.leases, in.HostapdSTAOut, in.FlushedLeases)
 
 	ifaceList := make([]domain.TetherInterface, 0, len(ifaces))
 	countsByIface := map[string]int{}
@@ -839,9 +1029,10 @@ func parseIPv4Strict(raw string) net.IP {
 }
 
 type clientRecord struct {
-	client   domain.TetherClient
-	hasSrc   map[string]bool
-	priority int
+	client            domain.TetherClient
+	hasSrc            map[string]bool
+	priority          int
+	suppressedOffline bool
 }
 
 func addSource(r *clientRecord, src string) {
@@ -851,15 +1042,144 @@ func addSource(r *clientRecord, src string) {
 	}
 }
 
+func sliceHasString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func flushedLeaseKey(mac, ip, exp string) string {
+	return strings.ToLower(strings.TrimSpace(mac)) + "|" + strings.TrimSpace(ip) + "|" + strings.TrimSpace(exp)
+}
+
+func isBenignNeighDeleteError(out string, err error) bool {
+	msg := strings.ToLower(out + " " + err.Error())
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		msg += " " + strings.ToLower(string(exitErr.Stderr))
+	}
+	return strings.Contains(msg, "no such file") || strings.Contains(msg, "no such process")
+}
+
+func loadAndPruneFlushedLeases(path string, now time.Time) ([]domain.FlushedTetherLease, bool) {
+	if path == "" {
+		return nil, false
+	}
+	flushedLeasesMu.Lock()
+	defer flushedLeasesMu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var loaded []domain.FlushedTetherLease
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return nil, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	kept := make([]domain.FlushedTetherLease, 0, len(loaded))
+	changed := false
+	seen := map[string]bool{}
+	for _, fl := range loaded {
+		fl.MAC = NormalizeMAC(fl.MAC)
+		fl.IP = strings.TrimSpace(fl.IP)
+		fl.LeaseExpires = strings.TrimSpace(fl.LeaseExpires)
+		if fl.MAC == "" || fl.IP == "" {
+			changed = true
+			continue
+		}
+		expired := false
+		if fl.LeaseExpires != "" && !strings.EqualFold(fl.LeaseExpires, "Static") {
+			if expTime, err := time.ParseInLocation("2006-01-02 15:04:05", fl.LeaseExpires, now.Location()); err == nil {
+				if !expTime.After(now) {
+					expired = true
+				}
+			} else if fl.FlushedAt > 0 && now.Unix()-fl.FlushedAt > 24*3600 {
+				expired = true
+			}
+		} else if fl.FlushedAt > 0 && now.Unix()-fl.FlushedAt > 24*3600 {
+			expired = true
+		}
+		if expired {
+			changed = true
+			continue
+		}
+		key := flushedLeaseKey(fl.MAC, fl.IP, fl.LeaseExpires)
+		if seen[key] {
+			changed = true
+			continue
+		}
+		seen[key] = true
+		kept = append(kept, fl)
+	}
+	return kept, changed
+}
+
+func saveFlushedLeases(path string, leases []domain.FlushedTetherLease) error {
+	if path == "" {
+		return nil
+	}
+	flushedLeasesMu.Lock()
+	defer flushedLeasesMu.Unlock()
+
+	if len(leases) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(leases, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0644)
+}
+
+func clearReactivatedFlushedLeases(flushed []domain.FlushedTetherLease, clients []domain.TetherClient) ([]domain.FlushedTetherLease, bool) {
+	if len(flushed) == 0 {
+		return flushed, false
+	}
+	activeKeys := map[string]bool{}
+	for _, cl := range clients {
+		if cl.Status == "Active" && cl.MAC != "" && cl.IP != "" {
+			activeKeys[flushedLeaseKey(cl.MAC, cl.IP, cl.LeaseExpires)] = true
+			activeKeys[flushedLeaseKey(cl.MAC, cl.IP, "")] = true
+		}
+	}
+	kept := make([]domain.FlushedTetherLease, 0, len(flushed))
+	removed := false
+	for _, fl := range flushed {
+		if activeKeys[flushedLeaseKey(fl.MAC, fl.IP, fl.LeaseExpires)] || activeKeys[flushedLeaseKey(fl.MAC, fl.IP, "")] {
+			removed = true
+			continue
+		}
+		kept = append(kept, fl)
+	}
+	return kept, removed
+}
+
 func mergeTetherClients(
 	ifaces map[string]ifaceNetMeta,
 	arpEntries []ArpEntry,
 	neighEntries []NeighEntry,
 	leases []DHCPLease,
 	hostapdSTAOut map[string]string,
+	flushedLeases []domain.FlushedTetherLease,
 ) []domain.TetherClient {
 	records := map[string]*clientRecord{}
 	macToKeys := map[string][]string{}
+	suppressed := map[string]bool{}
+	for _, fl := range flushedLeases {
+		suppressed[flushedLeaseKey(fl.MAC, fl.IP, fl.LeaseExpires)] = true
+	}
 
 	getOrCreate := func(iface, mac, ip string) *clientRecord {
 		key := iface + "|"
@@ -902,8 +1222,13 @@ func mergeTetherClients(
 			rec.client.Status = status
 		}
 	}
+	forceState := func(rec *clientRecord, state, status string, prio int) {
+		rec.priority = prio
+		rec.client.State = state
+		rec.client.Status = status
+	}
 
-	// 1. Ingest /proc/net/arp entries on active tethering interfaces.
+	// 1. Ingest /proc/net/arp entries as baseline fallback (priority <= 2 so ip neigh refines REACHABLE vs STALE/FAILED).
 	for _, a := range arpEntries {
 		meta, ok := ifaces[a.Device]
 		if !ok || a.IP == meta.SelfIP {
@@ -912,7 +1237,7 @@ func mergeTetherClients(
 		rec := getOrCreate(a.Device, a.MAC, a.IP)
 		addSource(rec, "arp")
 		if a.Complete {
-			applyState(rec, "REACHABLE", "Active", 3)
+			applyState(rec, "REACHABLE", "Active", 2)
 		} else {
 			applyState(rec, "INCOMPLETE", "Idle", 1)
 		}
@@ -956,22 +1281,20 @@ func mergeTetherClients(
 			addSource(rec, "ip_neigh")
 			switch n.State {
 			case "REACHABLE", "DELAY", "PROBE", "PERMANENT":
-				applyState(rec, n.State, "Active", 4)
+				applyState(rec, n.State, "Active", 5)
 			case "STALE":
-				if rec.priority < 3 {
-					applyState(rec, "STALE", "Idle", 2)
-				}
+				applyState(rec, "STALE", "Idle", 3)
 			case "FAILED", "INCOMPLETE":
-				applyState(rec, n.State, "Offline", 1)
-			default:
-				if rec.priority < 2 {
-					applyState(rec, n.State, "Idle", 2)
+				if rec.priority <= 2 {
+					forceState(rec, n.State, "Offline", 2)
 				}
+			default:
+				applyState(rec, n.State, "Idle", 3)
 			}
 		}
 	}
 
-	// 3. Ingest hostapd STA associations (detects quiet/sleeping Wi-Fi clients cleanly).
+	// 3. Ingest hostapd STA associations (detects quiet/sleeping Wi-Fi clients cleanly above STALE).
 	var defaultHotspotIface string
 	for name, meta := range ifaces {
 		if meta.Type == "hotspot" && (defaultHotspotIface == "" || name < defaultHotspotIface) {
@@ -997,15 +1320,16 @@ func mergeTetherClients(
 			}
 			rec := getOrCreate(targetIface, mac, "")
 			addSource(rec, "hostapd")
-			if rec.priority < 3 {
-				applyState(rec, "ASSOCIATED", "Active", 3)
+			if rec.priority < 4 {
+				applyState(rec, "ASSOCIATED", "Active", 4)
 			}
 		}
 	}
 
-	// 4. Merge non-expired DHCP leases and add active subnet-matched leases missing from ARP.
+	// 4. Merge non-expired DHCP leases and add active subnet-matched leases missing from ARP (excluding flushed ones).
 	for _, l := range leases {
 		matched := false
+		lKey := flushedLeaseKey(l.MAC, l.IP, l.LeaseExpires)
 		for _, key := range macToKeys[l.MAC] {
 			rec := records[key]
 			if rec.client.Hostname == "" && l.Hostname != "" {
@@ -1017,10 +1341,16 @@ func mergeTetherClients(
 			if rec.client.IP == "" {
 				rec.client.IP = l.IP
 			}
+			if rec.client.Status == "Offline" && !rec.hasSrc["hostapd"] && suppressed[lKey] {
+				rec.suppressedOffline = true
+			}
 			addSource(rec, "dhcp_lease")
 			matched = true
 		}
 		if matched {
+			continue
+		}
+		if suppressed[lKey] {
 			continue
 		}
 		leaseIP := parseIPv4Strict(l.IP)
@@ -1038,15 +1368,18 @@ func mergeTetherClients(
 				}
 				rec.client.LeaseExpires = l.LeaseExpires
 				addSource(rec, "dhcp_lease")
-				applyState(rec, "LEASE", "Lease", 2)
+				applyState(rec, "LEASE", "Lease", 1)
 				break
 			}
 		}
 	}
 
-	// Filter dead FAILED/INCOMPLETE neighbor ghosts unless confirmed by hostapd or valid DHCP lease.
+	// Filter dead FAILED/INCOMPLETE neighbor ghosts unless confirmed by hostapd or non-flushed DHCP lease.
 	out := make([]domain.TetherClient, 0, len(records))
 	for _, rec := range records {
+		if rec.suppressedOffline {
+			continue
+		}
 		if rec.client.Status == "Offline" && !rec.hasSrc["hostapd"] && !rec.hasSrc["dhcp_lease"] {
 			continue
 		}

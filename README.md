@@ -155,7 +155,7 @@ Select your preferred traffic routing strategy:
 Inspect devices connected via your phone's **Wi-Fi Hotspot** and **USB Tethering** in real time (Android 6–17+):
 - **Summary & Interface Pills:** Displays total connected clients, Wi-Fi Hotspot count, USB Tethering count, and active local tethering interfaces (`ap0`, `swlan0`, `rndis0`, `ncm0`, `wlan*`, etc.) while excluding upstream WAN interfaces.
 - **Multi-Source Discovery:** Fuses `/proc/net/arp`, `ip neigh`, legacy and Android 11+ APEX DHCP leases (`dnsmasq.leases`), `iw dev`, and `hostapd_cli` where available to report hostname, IPv4/IPv6 address, MAC address, interface, neighbor state (`REACHABLE` / `STALE` / `LEASE`), and discovery sources.
-- **Filter & Copy:** Filter by **All**, **Hotspot**, or **USB**, search by hostname/IP/MAC/interface, or copy any client IP in one tap.
+- **Filter & Copy:** Filter by **All**, **Hotspot**, or **USB**, search by hostname/IP/MAC/interface, copy any client IP in one tap, or tap **Flush Not Connected** to clear disconnected/stale neighbors and cached DHCP lease entries while keeping active devices intact.
 
 ---
 
@@ -241,6 +241,7 @@ When pushing a Git tag (e.g. `git tag v1.2.1 && git push origin v1.2.1`), the Gi
 ```bash
 su -c passwall status
 su -c passwall clients                     # Inspect connected hotspot & USB tethering clients
+su -c passwall clients flush               # Flush not-connected hotspot & USB tethering clients
 su -c passwall stop
 su -c passwall start
 su -c passwall reset-config

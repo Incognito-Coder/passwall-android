@@ -101,6 +101,16 @@ func runCLIAction(action string, args []string) bool {
 		return true
 
 	case "clients":
+		if len(args) >= 3 && strings.EqualFold(strings.TrimSpace(args[2]), "flush") {
+			res := FlushDisconnectedTetherClients()
+			fmt.Printf("Flushed not-connected clients: removed=%d (neighbors=%d, leases=%d, active_kept=%d)\n",
+				res.RemovedCount, res.FlushedNeighbors, res.FlushedLeases, res.ActiveKept)
+			for _, msg := range res.Errors {
+				fmt.Printf("  warning: %s\n", msg)
+			}
+			fmt.Print(sys.FormatTetherClientsSummary(res.Snapshot))
+			return true
+		}
 		fmt.Print(sys.FormatTetherClientsSummary(GetTetherClients()))
 		return true
 
@@ -112,7 +122,7 @@ func runCLIAction(action string, args []string) bool {
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|stop|status|clients|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|stop|status|clients [flush]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true

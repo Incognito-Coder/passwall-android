@@ -31,6 +31,8 @@ type (
 	TetherInterface       = domain.TetherInterface
 	TetherClient          = domain.TetherClient
 	TetherClientsSnapshot = domain.TetherClientsSnapshot
+	FlushedTetherLease    = domain.FlushedTetherLease
+	TetherFlushResult     = domain.TetherFlushResult
 )
 
 // Build-time and runtime filesystem paths (overridden via main ldflags and tests).
@@ -58,9 +60,10 @@ var (
 	AppVersion       = "v1.2.8"
 	DefaultGeoSource = "chocolate4u"
 
-	PersistDir        = "/data/adb/passwall"
-	PersistBaseConfig = PersistDir + "/config.json"
-	PersistStateFile  = PersistDir + "/state.json"
+	PersistDir         = "/data/adb/passwall"
+	PersistBaseConfig  = PersistDir + "/config.json"
+	PersistStateFile   = PersistDir + "/state.json"
+	FlushedClientsFile = PersistDir + "/flushed_clients.json"
 )
 
 // LogSink writes capped application logs, and TrafficMonitor tracks live WAN traffic stats.

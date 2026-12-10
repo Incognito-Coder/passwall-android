@@ -114,6 +114,7 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/nodes", handleNodes)
 	mux.HandleFunc("/api/apps", handleApps)
 	mux.HandleFunc("/api/clients", handleClients)
+	mux.HandleFunc("/api/clients/flush", handleClientsFlush)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -1147,14 +1148,24 @@ func handleApps(w http.ResponseWriter, r *http.Request) {
 
 // GetTetherClients returns the current snapshot of connected Wi-Fi hotspot and USB tethered devices.
 func GetTetherClients() TetherClientsSnapshot {
-	return sys.DiscoverTetherClients(sys.TetherDiscoveryConfig{
-		ProcNetDevPath:   ProcNetDevPath,
-		ProcNetRoutePath: ProcNetRoutePath,
-		ProcNetArpPath:   ProcNetArpPath,
-		SysClassNetDir:   SysClassNetDir,
-		DHCPLeaseGlobs:   DHCPLeaseGlobs,
-		RunCommand:       TetherCmdRunner,
-	})
+	return sys.DiscoverTetherClients(tetherDiscoveryConfig())
+}
+
+// FlushDisconnectedTetherClients deletes kernel neighbor entries and suppresses stale leases for non-active clients.
+func FlushDisconnectedTetherClients() TetherFlushResult {
+	return sys.FlushDisconnectedTetherClients(tetherDiscoveryConfig())
+}
+
+func tetherDiscoveryConfig() sys.TetherDiscoveryConfig {
+	return sys.TetherDiscoveryConfig{
+		ProcNetDevPath:    ProcNetDevPath,
+		ProcNetRoutePath:  ProcNetRoutePath,
+		ProcNetArpPath:    ProcNetArpPath,
+		SysClassNetDir:    SysClassNetDir,
+		DHCPLeaseGlobs:    DHCPLeaseGlobs,
+		FlushedLeasesFile: FlushedClientsFile,
+		RunCommand:        TetherCmdRunner,
+	}
 }
 
 func handleClients(w http.ResponseWriter, r *http.Request) {
@@ -1163,6 +1174,17 @@ func handleClients(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, GetTetherClients())
+}
+
+func handleClientsFlush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res := FlushDisconnectedTetherClients()
+	log.Printf("[passwall-droid] flushed not-connected tether clients (removed=%d, neighbors=%d, leases=%d, remaining=%d)",
+		res.RemovedCount, res.FlushedNeighbors, res.FlushedLeases, res.Snapshot.TotalCount)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func handleConfig(w http.ResponseWriter, r *http.Request) {

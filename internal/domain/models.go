@@ -514,3 +514,21 @@ type TetherClientsSnapshot struct {
 	TotalCount   int               `json:"total_count"`
 	ScannedAt    string            `json:"scanned_at"`
 }
+
+// FlushedTetherLease records a disconnected DHCP lease entry suppressed after a user flush until renewed or seen active.
+type FlushedTetherLease struct {
+	MAC          string `json:"mac"`
+	IP           string `json:"ip"`
+	LeaseExpires string `json:"lease_expires,omitempty"`
+	FlushedAt    int64  `json:"flushed_at"`
+}
+
+// TetherFlushResult summarizes the outcome of flushing not-connected tethered clients.
+type TetherFlushResult struct {
+	FlushedNeighbors int                   `json:"flushed_neighbors"`
+	FlushedLeases    int                   `json:"flushed_leases"`
+	RemovedCount     int                   `json:"removed_count"`
+	ActiveKept       int                   `json:"active_kept"`
+	Errors           []string              `json:"errors,omitempty"`
+	Snapshot         TetherClientsSnapshot `json:"snapshot"`
+}

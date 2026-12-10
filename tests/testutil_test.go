@@ -19,6 +19,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	origPersistBase := app.PersistBaseConfig
 	origState := app.StateFile
 	origPersistState := app.PersistStateFile
+	origFlushedClients := app.FlushedClientsFile
 	origPersistDir := app.PersistDir
 	origRuntime := app.RuntimeConfig
 	origAssetDir := app.AssetDir
@@ -40,6 +41,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 		app.PersistBaseConfig = origPersistBase
 		app.StateFile = origState
 		app.PersistStateFile = origPersistState
+		app.FlushedClientsFile = origFlushedClients
 		app.PersistDir = origPersistDir
 		app.RuntimeConfig = origRuntime
 		app.AssetDir = origAssetDir
@@ -67,6 +69,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	app.PersistBaseConfig = filepath.Join(app.PersistDir, "config.json")
 	app.StateFile = filepath.Join(app.BaseDir, "config", "state.json")
 	app.PersistStateFile = filepath.Join(app.PersistDir, "state.json")
+	app.FlushedClientsFile = filepath.Join(app.PersistDir, "flushed_clients.json")
 	app.RuntimeConfig = filepath.Join(tmpDir, "runtime.json")
 	app.AssetDir = filepath.Join(app.BaseDir, "bin")
 	app.XrayBin = "/nonexistent/xray"
