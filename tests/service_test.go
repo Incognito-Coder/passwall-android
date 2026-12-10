@@ -297,8 +297,8 @@ func TestMultiSubscriptionAndActiveNodePreservation(t *testing.T) {
 		t.Fatalf("expected 3 nodes after multi-line import, got %d", len(stAfterMulti.Nodes))
 	}
 
-	if app.AppVersion != "v1.2.8" {
-		t.Fatalf("expected AppVersion v1.2.8, got %q", app.AppVersion)
+	if app.AppVersion != "v1.2.9" {
+		t.Fatalf("expected AppVersion v1.2.9, got %q", app.AppVersion)
 	}
 
 	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{

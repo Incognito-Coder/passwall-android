@@ -439,7 +439,7 @@ function refreshStatus() {
     var b = document.getElementById("statusBadge");
     b.innerHTML = d.running ? "RUNNING" : "STOPPED";
     b.className = d.running ? "badge on" : "badge off";
-    document.getElementById("modVerBadge").innerHTML = esc(d.module_version || "v1.2.8");
+    document.getElementById("modVerBadge").innerHTML = esc(d.module_version || "v1.2.9");
     document.getElementById("metaLine").innerHTML =
       "Xray: " + esc(d.xray_version || "Unknown") + " | Netfilter: " + esc(d.net_mode) + " | PID: " + d.daemon_pid;
 

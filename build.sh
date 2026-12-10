@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE]
 # BUILD_TARGET: all (default: universal + arm64-v8a + armeabi-v7a), universal, arm64-v8a, armeabi-v7a
 # GEO_SOURCE:   chocolate4u (default), fdeghy, loyalsoldier
-MOD_VERSION="${1:-${MOD_VERSION:-v1.2.8}}"
+MOD_VERSION="${1:-${MOD_VERSION:-v1.2.9}}"
 MOD_VERSION_CODE="${2:-${MOD_VERSION_CODE:-}}"
 XRAY_VER="${3:-${XRAY_VER:-v26.11.9}}"
 BUILD_TARGET="${4:-${BUILD_TARGET:-all}}"
