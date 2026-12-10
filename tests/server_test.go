@@ -566,6 +566,23 @@ func TestFullNodeEditorCreateEditExportAndRawJSON(t *testing.T) {
 	if st3 := app.LoadState(); st3.Nodes[0].Protocol != "hysteria2" || st3.Nodes[0].Address != "hy2.example.org" || st3.Nodes[0].Port != 9443 {
 		t.Errorf("raw outbound sync mismatch: %+v", st3.Nodes[0])
 	}
+
+	// Verify export_uri with unsaved outbound edits overrides saved node lookup by id
+	rrUnsavedExp := httptest.NewRecorder()
+	mux.ServeHTTP(rrUnsavedExp, httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(fmt.Sprintf(`{
+		"action": "export_uri", "id": %q, "name": "UnsavedHy2",
+		"outbound": {
+			"protocol": "hysteria",
+			"settings": {"version": 2, "address": "unsaved.example.org", "port": 10443},
+			"streamSettings": {"network": "hysteria", "security": "tls", "tlsSettings": {"serverName": "unsaved.example.org", "alpn": ["h3"]}, "hysteriaSettings": {"version": 2, "auth": "hy2pass"}}
+		}
+	}`, nodeID))))
+	if rrUnsavedExp.Code != http.StatusOK {
+		t.Fatalf("export_uri with unsaved outbound failed: %d %s", rrUnsavedExp.Code, rrUnsavedExp.Body.String())
+	}
+	if !strings.Contains(rrUnsavedExp.Body.String(), "unsaved.example.org:10443") {
+		t.Errorf("expected unsaved outbound host/port in exported URI, got %s", rrUnsavedExp.Body.String())
+	}
 }
 
 func TestWebUINewFeaturesElements(t *testing.T) {

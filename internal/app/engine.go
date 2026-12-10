@@ -168,6 +168,11 @@ func setupQUICBlockIptables(st PanelState, tproxy bool) {
 		"-p", "udp", "--dport", "443", "-j", "REJECT")
 }
 
+var tetherForwardIfaces = []string{
+	"ap+", "wlan+", "swlan+", "softap+", "uap+",
+	"rndis+", "usb+", "ncm+", "ecm+", "eth+",
+}
+
 func setupSharedInputForwardMasquerade(portStr string) {
 	for _, proto := range []string{"tcp", "udp"} {
 		_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-p", proto, "--dport", portStr, "-j", "ACCEPT")
@@ -176,7 +181,7 @@ func setupSharedInputForwardMasquerade(portStr string) {
 	_ = sys.RunCmd("iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", "9090", "-j", "ACCEPT")
 
 	_ = sys.RunCmd("iptables", "-I", "FORWARD", "1", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT")
-	for i, iface := range []string{"ap+", "wlan+", "swlan+", "rndis+", "usb+", "eth+"} {
+	for i, iface := range tetherForwardIfaces {
 		_ = sys.RunCmd("iptables", "-I", "FORWARD", strconv.Itoa(i+2), "-i", iface, "-j", "ACCEPT")
 	}
 
@@ -411,7 +416,7 @@ func CleanupIptables() {
 	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset")
 	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-p", "udp", "--dport", "853", "-j", "REJECT")
 	sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT")
-	for _, iface := range []string{"ap+", "wlan+", "swlan+", "rndis+", "usb+", "eth+"} {
+	for _, iface := range tetherForwardIfaces {
 		sys.RunCmdIgnoreErr("iptables", "-D", "FORWARD", "-i", iface, "-j", "ACCEPT")
 	}
 
@@ -593,9 +598,17 @@ func WatchdogLoop() {
 		}
 
 		sys.WriteSysctl("/proc/sys/net/ipv4/ip_forward", "1")
-		if matches, err := filepath.Glob("/proc/sys/net/ipv4/conf/*/rp_filter"); err == nil {
-			for _, m := range matches {
-				sys.WriteSysctl(m, "0")
+		for _, globAndVal := range []struct {
+			pattern string
+			val     string
+		}{
+			{"/proc/sys/net/ipv4/conf/*/rp_filter", "0"},
+			{"/proc/sys/net/ipv4/conf/*/route_localnet", "1"},
+		} {
+			if matches, err := filepath.Glob(globAndVal.pattern); err == nil {
+				for _, m := range matches {
+					sys.WriteSysctl(m, globAndVal.val)
+				}
 			}
 		}
 

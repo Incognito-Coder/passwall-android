@@ -117,7 +117,7 @@
   ```
 
   </div>
-  *(آدرس آی‌پی دستگاه را می‌توانید در بخش **Settings -> About Phone -> Status Information -> IP address** یا با اجرای دستور `ip addr show wlan0` در ترموکس پیدا کنید).*
+  *(در اتصال وای‌فای/هات‌اسپات، آی‌پی گوشی را از **Settings -> About Phone -> Status Information -> IP address** یا دستور `ip addr show wlan0` در ترموکس پیدا کنید. هنگام استفاده از **USB Tethering**، آدرس **Default Gateway** کارت شبکه USB را در کامپیوتر ببینید (`ipconfig` در ویندوز یا `ip route show default` در لینوکس)، یا در تب **Clients** داشبورد گوشی / دستور `su -c passwall clients` آی‌پی اینترفیس USB را مشاهده کنید).*
 
 ---
 

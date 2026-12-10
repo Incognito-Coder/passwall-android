@@ -237,3 +237,51 @@ func TestApiTetherClientsEndpointAndUI(t *testing.T) {
 		`name === "clients"`,
 	})
 }
+
+func TestTetherDiscoveryEdgeCasesInactiveBridgedAndIPv6Only(t *testing.T) {
+	now := time.Unix(1765000000, 0)
+	raw := sys.TetherRawInputs{
+		Now: now,
+		DefaultRoutes: map[string]bool{
+			"usb0": true, // Upstream USB reverse-tether WAN must not appear as downstream tether
+		},
+		SysNetStates: map[string]sys.SysNetInfo{
+			"ap0":         {Up: false}, // Inactive leftover interface (hotspot off)
+			"rndis0":      {Up: false}, // Inactive leftover USB interface (USB tethering off)
+			"usb0":        {Up: true},  // Default route upstream WAN
+			"ap_br_wlan2": {Up: true},  // Qualcomm bridged SoftAP
+			"wlan2":       {Up: true},  // Slave under ap_br_wlan2 without its own IP/neighbors
+			"ncm0":        {Up: true},  // Active IPv6-only USB tether
+		},
+		IPAddrOut: strings.Join([]string{
+			"10: usb0        inet 192.168.77.2/24 brd 192.168.77.255 scope global usb0",
+			"14: ap_br_wlan2 inet 192.168.43.1/24 brd 192.168.43.255 scope global ap_br_wlan2",
+			"17: ncm0        inet 192.168.49.1/24 brd 192.168.49.255 scope global ncm0",
+		}, "\n"),
+		IPNeighOut: strings.Join([]string{
+			"192.168.77.1 dev usb0 lladdr aa:00:00:00:00:01 REACHABLE",
+			"fe80::22:33ff:fe44:5566 dev ncm0 lladdr 02:22:33:44:55:66 REACHABLE",
+		}, "\n"),
+	}
+
+	snap := sys.DiscoverTetherClientsFromRaw(raw)
+
+	// Expect only ap_br_wlan2 and ncm0 as interfaces (inactive ap0/rndis0, upstream usb0, and slave wlan2 excluded).
+	if len(snap.Interfaces) != 2 {
+		t.Fatalf("expected 2 active tethering interfaces, got %d: %+v", len(snap.Interfaces), snap.Interfaces)
+	}
+	for _, inf := range snap.Interfaces {
+		if inf.Name != "ap_br_wlan2" && inf.Name != "ncm0" {
+			t.Errorf("unexpected interface included: %+v", inf)
+		}
+	}
+
+	// Expect IPv6-only neighbor on ncm0 placed into IPv6 (with IP == ""), never IP.
+	if len(snap.Clients) != 1 {
+		t.Fatalf("expected 1 IPv6-only ncm0 client, got %d: %+v", len(snap.Clients), snap.Clients)
+	}
+	cl := snap.Clients[0]
+	if cl.Interface != "ncm0" || cl.IP != "" || cl.IPv6 != "fe80::22:33ff:fe44:5566" {
+		t.Fatalf("expected IPv6-only client stored cleanly in IPv6 field, got %+v", cl)
+	}
+}

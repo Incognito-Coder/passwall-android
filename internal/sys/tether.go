@@ -490,6 +490,16 @@ func resolveTetherInterfaces(
 			IsAP:   apModes[name],
 		}
 	}
+	// On Qualcomm Dual-Band / Bridged SoftAP (ap_br_wlan2 + slave wlan2), keep the bridge interface
+	// and drop unaddressed slave entries so we don't render duplicate phantom hotspot badges.
+	for name, meta := range resolved {
+		if strings.HasPrefix(name, "ap_br_") {
+			slave := strings.TrimPrefix(name, "ap_br_")
+			if slaveMeta, hasSlave := resolved[slave]; hasSlave && slaveMeta.CIDR == "" && !hasDeviceNeighbor(slave, arpEntries, neighEntries) && meta.Type == "hotspot" {
+				delete(resolved, slave)
+			}
+		}
+	}
 	return resolved
 }
 
@@ -503,13 +513,20 @@ func classifyCandidateInterface(
 	arpEntries []ArpEntry,
 	neighEntries []NeighEntry,
 ) string {
+	if isDefaultRoute {
+		return ""
+	}
+	hasEvidence := isUp || addr.CIDR != "" || isAP || hasDeviceNeighbor(name, arpEntries, neighEntries)
 	if hasAnyPrefix(name, "ap", "swlan", "softap", "uap") {
-		return "hotspot"
+		if hasEvidence {
+			return "hotspot"
+		}
+		return ""
 	}
 	if hasAnyPrefix(name, "rndis", "usb", "ncm", "ecm") {
-		return "usb"
-	}
-	if isDefaultRoute {
+		if hasEvidence {
+			return "usb"
+		}
 		return ""
 	}
 	if strings.HasPrefix(name, "wlan") {
@@ -927,7 +944,15 @@ func mergeTetherClients(
 				}
 			}
 
-			rec := getOrCreate(n.Device, n.MAC, n.IP)
+			var rec *clientRecord
+			if n.IsIPv6 {
+				rec = getOrCreate(n.Device, n.MAC, "")
+				if rec.client.IPv6 == "" {
+					rec.client.IPv6 = n.IP
+				}
+			} else {
+				rec = getOrCreate(n.Device, n.MAC, n.IP)
+			}
 			addSource(rec, "ip_neigh")
 			switch n.State {
 			case "REACHABLE", "DELAY", "PROBE", "PERMANENT":

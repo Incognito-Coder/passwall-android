@@ -925,11 +925,15 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		st.Nodes = filtered
-		if st.ActiveNode == req.ID {
+		activeDeleted := st.ActiveNode == req.ID
+		if activeDeleted {
 			st.ActiveNode = ""
 		}
 		SanitizePanelState(&st)
 		_ = SaveState(st)
+		if activeDeleted {
+			_ = RestartEngineIfActive()
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	default:
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -939,13 +943,7 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 func handleNodeExportURI(w http.ResponseWriter, st PanelState, req NodeEditRequest) {
 	var targetNode NodeProfile
 	found := false
-	if req.ID != "" {
-		if idx := findNodeIndex(st.Nodes, req.ID); idx != -1 {
-			targetNode = st.Nodes[idx]
-			found = true
-		}
-	}
-	if !found && req.Outbound != nil {
+	if req.Outbound != nil {
 		targetNode = NodeProfile{
 			Name:     req.Name,
 			Protocol: req.Protocol,
@@ -955,6 +953,12 @@ func handleNodeExportURI(w http.ResponseWriter, st PanelState, req NodeEditReque
 		}
 		protocol.SyncNodeProfileFromOutbound(&targetNode)
 		found = true
+	}
+	if !found && req.ID != "" {
+		if idx := findNodeIndex(st.Nodes, req.ID); idx != -1 {
+			targetNode = st.Nodes[idx]
+			found = true
+		}
 	}
 	if !found {
 		writeJSONError(w, http.StatusNotFound, "node not found")

@@ -837,7 +837,8 @@ function importURI() {
       showMsg((res && res.imported > 1) ? ("Imported " + res.imported + " nodes (first activated).") : "Node imported and activated.");
       refreshStatus();
     } else {
-      var err = JSON.parse(text);
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
       showMsg("Import error: " + (err.error || text));
     }
   });
@@ -902,8 +903,9 @@ function saveConfig() {
   req("POST", "/api/config", { raw_json: raw }, function (code, text) {
     if (code === 200) { showMsg("Saved config.json and restarted Xray."); refreshStatus(); }
     else {
-      var err = JSON.parse(text);
-      showMsg(err.error || "Save failed");
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg(err.error || text || "Save failed");
     }
   });
 }
@@ -1556,7 +1558,39 @@ function loadEditURIIntoForm() {
   });
 }
 
-function generateExportURI() {
+function copyTextFallback(val, okMsg) {
+  var ta = document.createElement("textarea");
+  ta.value = val;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    if (document.execCommand("copy")) {
+      showMsg(okMsg || ("Copied " + val));
+    }
+  } catch (e) { }
+  document.body.removeChild(ta);
+}
+
+function copyTextSafe(val, okMsg) {
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      var p = navigator.clipboard.writeText(val);
+      if (p && typeof p.then === "function") {
+        p.then(function () { showMsg(okMsg || ("Copied " + val)); }, function () { copyTextFallback(val, okMsg); });
+        return;
+      }
+      showMsg(okMsg || ("Copied " + val));
+      return;
+    } catch (e) { }
+  }
+  copyTextFallback(val, okMsg);
+}
+
+function generateExportURI(onDone) {
   showEditModalErr("");
   var id = document.getElementById("editNodeId").value;
   var payload = { action: "export_uri", id: id };
@@ -1570,7 +1604,7 @@ function generateExportURI() {
       showEditModalErr("Invalid JSON: " + e.message);
       return;
     }
-  } else if (!id) {
+  } else {
     syncVisualToRawJSON();
     try {
       payload.outbound = JSON.parse(document.getElementById("editNodeRawJSON").value);
@@ -1580,8 +1614,11 @@ function generateExportURI() {
   }
   req("POST", "/api/nodes", payload, function (code, text) {
     if (code === 200) {
-      var res = JSON.parse(text);
-      document.getElementById("editNodeExportURI").value = res.uri || "";
+      var res = {};
+      try { res = JSON.parse(text); } catch (e) { }
+      var exported = res.uri || "";
+      document.getElementById("editNodeExportURI").value = exported;
+      if (onDone && exported) { onDone(exported); }
     } else {
       var err = text;
       try { err = JSON.parse(text).error || text; } catch (e) { }
@@ -1593,15 +1630,12 @@ function generateExportURI() {
 function copyExportURI() {
   var inp = document.getElementById("editNodeExportURI");
   if (!inp || !inp.value) {
-    generateExportURI();
+    generateExportURI(function (exported) {
+      copyTextSafe(exported, "Share URI copied.");
+    });
     return;
   }
-  inp.select();
-  try { document.execCommand("copy"); showMsg("Share URI copied."); } catch (e) { }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(inp.value);
-    showMsg("Share URI copied.");
-  }
+  copyTextSafe(inp.value, "Share URI copied.");
 }
 
 function openCreateNode() {
@@ -1754,18 +1788,7 @@ function setClientFilter(kind) {
 }
 
 function copyClientIP(val) {
-  if (!val) return;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(val);
-    showMsg("Copied " + val);
-    return;
-  }
-  var ta = document.createElement("textarea");
-  ta.value = val;
-  document.body.appendChild(ta);
-  ta.select();
-  try { document.execCommand("copy"); showMsg("Copied " + val); } catch (e) { }
-  document.body.removeChild(ta);
+  copyTextSafe(val, "Copied " + val);
 }
 
 function formatClientSourceTag(src) {

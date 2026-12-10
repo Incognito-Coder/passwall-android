@@ -99,7 +99,7 @@ After flashing the module in **Magisk**, **KernelSU**, or **APatch** and rebooti
   ```text
   http://<phone-ip>:9090
   ```
-  *(Find your phone's IP address under **Settings -> About Phone -> Status Information -> IP address** or by running `ip addr show wlan0` in Termux/ADB).*
+  *(On Wi-Fi/Hotspot, find the phone's IP under **Settings -> About Phone -> Status Information -> IP address** or run `ip addr show wlan0` in Termux/ADB. When using **USB Tethering**, check the **Default Gateway** of the USB adapter on your PC (`ipconfig` on Windows / `ip route show default` on Linux), check the **Clients** tab on the phone at `http://127.0.0.1:9090`, or run `su -c passwall clients`).*
 
 ---
 
