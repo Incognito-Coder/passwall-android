@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/KernelSU-Modules/tools/main/schemas/module.schema.json
+schemaVersion: 1
+id: passwall-android
+name: "Passwall Transparent Proxy (Xray)"
+summary: "OpenWrt Passwall-style transparent proxy for wlan, hotspot & NAT with Web UI (Android 6-17, ARMv7/ARM64)."
+description: README.md
+homepage: https://github.com/Incognito-Coder/passwall-android
+support: https://github.com/Incognito-Coder/passwall-android/issues
+tags:
+  - proxy
+  - xray
+  - v2ray
+  - wireguard
+  - tethering
+  - hotspot
+  - dns
+  - network
+authors:
+  - name: Incognito-Coder
+    url: https://github.com/Incognito-Coder
+compatibility:
+  androidMinApi: 23
+  architectures:
+    - arm64-v8a
+    - armeabi-v7a
+release:
+  assetPattern: "passwall-android-*-universal.zip"
