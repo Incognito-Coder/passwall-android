@@ -815,6 +815,7 @@ func SanitizeXraySettings(x *XraySettings) {
 
 // PanelState holds all persisted daemon, routing, subscription, DNS, geo, and node state.
 type PanelState struct {
+	ServiceEnabled     *bool            `json:"service_enabled,omitempty"`
 	ProxyMode          string           `json:"proxy_mode"` // "rule", "global", "direct"
 	ActiveNode         string           `json:"active_node"`
 	SubURL             string           `json:"sub_url"`
@@ -832,6 +833,14 @@ type PanelState struct {
 	Forwarding         ForwardingConfig `json:"forwarding"`
 	Xray               XraySettings     `json:"xray"`
 	Nodes              []NodeProfile    `json:"nodes"`
+}
+
+// IsServiceEnabled reports whether Passwall should automatically start on device boot (defaults to true).
+func (s PanelState) IsServiceEnabled() bool {
+	if s.ServiceEnabled == nil {
+		return true
+	}
+	return *s.ServiceEnabled
 }
 
 // BackupBundle represents a full JSON export of panel state and base Xray configuration.

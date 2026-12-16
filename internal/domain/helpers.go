@@ -79,6 +79,11 @@ func SanitizeStringList(list []string) []string {
 	return result
 }
 
+// BoolPtr returns a pointer to b.
+func BoolPtr(b bool) *bool {
+	return &b
+}
+
 // CloneBoolPtr creates an independent copy of an optional boolean pointer.
 func CloneBoolPtr(p *bool) *bool {
 	if p == nil {

@@ -237,10 +237,10 @@ func SanitizePanelState(st *PanelState) {
 
 	ensureBoolPtrDefault := func(p **bool) {
 		if *p == nil {
-			v := true
-			*p = &v
+			*p = domain.BoolPtr(true)
 		}
 	}
+	ensureBoolPtrDefault(&st.ServiceEnabled)
 	ensureBoolPtrDefault(&st.DNS.DNSRedirect)
 	ensureBoolPtrDefault(&st.Geo.BypassIran)
 	ensureBoolPtrDefault(&st.Geo.BypassCN)
@@ -297,6 +297,7 @@ func SanitizePanelState(st *PanelState) {
 // ClonePanelState returns a deep copy of st safe for concurrent mutation.
 func ClonePanelState(st PanelState) PanelState {
 	out := st
+	out.ServiceEnabled = domain.CloneBoolPtr(st.ServiceEnabled)
 	if st.Subscriptions != nil {
 		out.Subscriptions = make([]SubProfile, len(st.Subscriptions))
 		for i, s := range st.Subscriptions {
@@ -466,6 +467,13 @@ func SaveState(st PanelState) error {
 	}
 
 	return nil
+}
+
+// SetServiceEnabled persists whether Passwall should automatically start on device boot.
+func SetServiceEnabled(enabled bool) error {
+	st := LoadState()
+	st.ServiceEnabled = domain.BoolPtr(enabled)
+	return SaveState(st)
 }
 
 // CreateBackupBundle serializes panel state and base config.json into a JSON backup bundle.

@@ -6,4 +6,4 @@ until [ "$(getprop sys.boot_completed)" = "1" ]; do
 done
 sleep 5
 
-"$MODDIR/bin/passwall-droid" start &
+"$MODDIR/bin/passwall-droid" boot &

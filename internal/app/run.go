@@ -33,7 +33,8 @@ func isRunning() (int, bool) {
 	return pid, true
 }
 
-func runCLIAction(action string, args []string) bool {
+// RunCLIAction handles single-shot CLI actions and boot state checks, returning true when the process should exit instead of starting the daemon.
+func RunCLIAction(action string, args []string) bool {
 	binName := "passwall-droid"
 	if len(args) > 0 {
 		binName = filepath.Base(args[0])
@@ -55,6 +56,10 @@ func runCLIAction(action string, args []string) bool {
 		CleanupPolicyRouting()
 		_ = os.Remove(PidFile)
 		_ = os.Remove(RuntimeConfig)
+		SyncPersistentConfigs()
+		if err := SetServiceEnabled(false); err != nil {
+			fmt.Printf("Warning: failed saving stopped state: %v\n", err)
+		}
 		fmt.Println("Stopped passwall-droid.")
 		return true
 
@@ -114,15 +119,35 @@ func runCLIAction(action string, args []string) bool {
 		fmt.Print(sys.FormatTetherClientsSummary(GetTetherClients()))
 		return true
 
+	case "boot":
+		if pid, ok := isRunning(); ok {
+			fmt.Printf("Already running (PID %d)\n", pid)
+			return true
+		}
+		SyncPersistentConfigs()
+		st := LoadState()
+		if !st.IsServiceEnabled() {
+			LogSink.SetPath(LogFile)
+			log.SetOutput(LogSink)
+			log.Println("[passwall-droid] boot autostart skipped: module was stopped before reboot")
+			fmt.Println("Stopped (boot autostart skipped: module was stopped before reboot)")
+			return true
+		}
+		return false
+
 	case "start":
 		if pid, ok := isRunning(); ok {
 			fmt.Printf("Already running (PID %d)\n", pid)
 			return true
 		}
+		SyncPersistentConfigs()
+		if err := SetServiceEnabled(true); err != nil {
+			fmt.Printf("Warning: failed saving enabled state: %v\n", err)
+		}
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|stop|status|clients [flush]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true
@@ -223,7 +248,7 @@ func Run(args []string) {
 	if len(args) > 1 {
 		action = args[1]
 	}
-	if runCLIAction(action, args) {
+	if RunCLIAction(action, args) {
 		return
 	}
 

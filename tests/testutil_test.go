@@ -25,6 +25,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	origAssetDir := app.AssetDir
 	origXray := app.XrayBin
 	origLogFile := app.LogFile
+	origPidFile := app.PidFile
 	origPackages := app.PackagesFile
 	origNetDev := app.ProcNetDevPath
 	origNetRoute := app.ProcNetRoutePath
@@ -47,6 +48,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 		app.AssetDir = origAssetDir
 		app.XrayBin = origXray
 		app.LogFile = origLogFile
+		app.PidFile = origPidFile
 		app.LogSink.SetPath(origLogFile)
 		app.PackagesFile = origPackages
 		app.ProcNetDevPath = origNetDev
@@ -74,6 +76,7 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	app.AssetDir = filepath.Join(app.BaseDir, "bin")
 	app.XrayBin = "/nonexistent/xray"
 	app.LogFile = filepath.Join(tmpDir, "passwall-android.log")
+	app.PidFile = filepath.Join(tmpDir, "passwall-droid.pid")
 	app.LogSink.SetPath(app.LogFile)
 	app.PackagesFile = filepath.Join(tmpDir, "packages.list")
 	app.ProcNetDevPath = filepath.Join(tmpDir, "proc_net_dev")

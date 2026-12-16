@@ -150,6 +150,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"running":               active,
+		"service_enabled":       st.IsServiceEnabled(),
 		"daemon_pid":            daemonPID,
 		"net_mode":              netMode,
 		"proxy_mode":            st.ProxyMode,
@@ -215,10 +216,13 @@ func handleControl(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch req.Action {
 	case "start":
+		_ = SetServiceEnabled(true)
 		err = StartProxyEngine()
 	case "stop":
+		_ = SetServiceEnabled(false)
 		StopProxyEngine()
 	case "restart":
+		_ = SetServiceEnabled(true)
 		err = RestartProxyEngine()
 	default:
 		err = fmt.Errorf("unknown action")
