@@ -78,7 +78,10 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 - **System-Wide & Hotspot/NAT Transparent Proxy:** Captures local apps (`OUTPUT`) and Wi-Fi hotspot / USB tethering clients (`PREROUTING`) across all interfaces (`wlan0`, `ap0`, `swlan0`, `rndis0`). Features multi-interface `rp_filter=0` mitigation, `route_localnet=1`, tethering NAT masquerading, and forward chain acceptance so connected devices never get "no internet".
 - **Android 6.0+ & ARMv7 Compatibility:** Automatically detects kernel `xt_TPROXY` support at startup and falls back to `nat REDIRECT` on legacy Android 6 vendor kernels, with `GOGC=40` and `GOMEMLIMIT=48MiB` memory tuning.
 - **Android 12+ eBPF & Hardware Tethering Offload Bypass & Netd Watchdog:** Disables tether hardware offload (`settings put global tether_offload_disabled 1`, `cmd connectivity tether offload set false`, and `ndc`) so hotspot traffic traverses Netfilter, and dynamically restores routing rules and sysctls if Android resets tables during network switches.
-- **Zero-Loss Config & UI State Upgrades & Factory Reset:** Automatically preserves base Xray configuration (`config.json`) and UI state (`state.json` - saved nodes, subscriptions, active node, DNS settings, and per-app split tunnel UIDs) across Magisk and KernelSU module ZIP updates via persistent storage (`/data/adb/passwall/`). Includes one-click **Reset to Default** in the Web UI and CLI (`passwall reset-config`).
+- **Zero-Loss Config, Boot Stop Persistence & Factory Reset:** Automatically preserves base Xray configuration (`config.json`) and UI state (`state.json` — saved nodes, subscriptions, active node, DNS/Geo/Settings/Notification preferences, and per-app split tunnel UIDs) across Magisk and KernelSU module ZIP updates via `/data/adb/passwall/`. Stopping the service (`Stop` button or `passwall stop`) persists across reboots so `passwall-droid boot` skips autostart until you start it again. Includes one-click **Reset to Default** in the Web UI and CLI (`passwall reset-config`).
+- **Passwall Helper Companion APK & Native Notifications:** Automatically bundles and installs the lightweight companion app (`com.incognito.notificationhelper` / `PasswallHelper.apk`) alongside `/system/bin/notify`. Opens the Web Dashboard cleanly in full-screen native WebView (with file chooser for backups) and pushes heads-up Android alerts for connection changes, crashes/restarts, geo/sub updates, skipped boot autostart, and active **Hotspot / USB Tethering IPs & WebUI URLs**.
+- **Built-in Geoview (`.dat` Browser & Lookup):** Inspect categories and attributes directly inside `geosite.dat` and `geoip.dat`, test domain/IP/CIDR matches cleanly without external tools, and add matching tags to Direct, Proxy, or Block rules in one click.
+- **PWA & Home Screen App Support:** Includes Web App Manifest (`manifest.webmanifest`), adaptive icons, and SVG/PNG favicons so you can install the dashboard to your Android home screen directly from the browser.
 - **Domain-Aware Routing & Leak Prevention:** Bridges Layer 3/4 Netfilter IP packets to Layer 7 domain routing using UDP/TCP port 53 DNS interception and TLS/HTTP/QUIC SNI sniffing (`sniffing.destOverride = ["http", "tls", "quic"]`). Rejects Android Private DNS (DoT port 853) to prevent leaks, blocks IPv6 via kernel sysctls and `ip6tables` drop rules, blocks QUIC (UDP 443) to force standard TLS SNI sniffing, and preserves custom user routing rules.
 - **Embedded Web Control Panel (`http://127.0.0.1:9090` or `http://<phone-ip>:9090` on LAN):**
   - Switch routing modes (`Rule`, `Global`, `Direct`) with deadlock-free domain resolution for proxy nodes.
@@ -100,17 +103,17 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 <summary><b>📖 Full Configuration Tutorial (Click to Expand)</b></summary>
 
 ### 1. Accessing the Web Dashboard
-After flashing the module in **Magisk**, **KernelSU**, or **APatch** and rebooting your device, the transparent proxy service starts automatically in the background.
+After flashing the module in **Magisk**, **KernelSU**, or **APatch** and rebooting your device, the transparent proxy service starts automatically in the background (unless previously stopped). The installer also installs the **Passwall Helper** companion app (`open it once on Android 13+` to grant notification permission and launch the built-in full-screen dashboard viewer).
 
-- **On your Android device:** Open any web browser and navigate to:
+- **Via Passwall Helper App or Mobile Browser (on your phone):** Open **Passwall Helper** from your launcher, tap **Add to Home Screen** (PWA), or visit:
   ```text
   http://127.0.0.1:9090
   ```
-- **From another device on the same Wi-Fi / Hotspot (PC, tablet, laptop):**
+- **From another device on the same Wi-Fi / Hotspot / USB Tethering (PC, tablet, laptop):**
   ```text
   http://<phone-ip>:9090
   ```
-  *(On Wi-Fi/Hotspot, find the phone's IP under **Settings -> About Phone -> Status Information -> IP address** or run `ip addr show wlan0` in Termux/ADB. When using **USB Tethering**, check the **Default Gateway** of the USB adapter on your PC (`ipconfig` on Windows / `ip route show default` on Linux), check the **Clients** tab on the phone at `http://127.0.0.1:9090`, or run `su -c passwall clients`).*
+  *(When Hotspot or USB Tethering starts with Passwall Helper installed, a notification automatically displays your phone's tether IP and WebUI URL. On Wi-Fi/Hotspot you can also check **Settings -> About Phone -> Status Information -> IP address** or run `ip addr show wlan0`; for **USB Tethering**, check the USB adapter's **Default Gateway** via `ipconfig` on Windows / `ip route show default` on Linux, check the **Clients** tab on the phone at `http://127.0.0.1:9090`, or run `su -c passwall clients`).*
 
 ---
 
@@ -121,9 +124,9 @@ The top card displays real-time daemon information and connectivity:
 - **Resource Pills & Status Tab:** Real-time battery percentage (`🔋 85% Charging`), Passwall module CPU & RAM (RSS), Xray-core CPU & RAM usage, and a **Live Network Speed (In / Out)** card showing download/upload rates, active WAN interface(s), and resettable session totals.
 - **Connectivity Monitor:** Tap **Check** to test live round-trip latency to **Google** (proxied WAN) and **GitHub** (direct/CDN).
 - **Service Controls:**
-  - `Start`: Launches Xray-core and sets up transparent Netfilter routing.
+  - `Start`: Launches Xray-core, sets up transparent Netfilter routing, and enables autostart on reboot.
   - `Restart`: Reloads runtime configurations and restarts networking rules without dropping system sockets.
-  - `Stop`: Stops Xray-core and flushes all Netfilter chains (`PASSWALL_PRE`, `PASSWALL_OUT`, etc.).
+  - `Stop`: Stops Xray-core, flushes all Netfilter chains (`PASSWALL_PRE`, `PASSWALL_OUT`, etc.), and persists the stopped state so rebooting (`passwall boot`) will not autostart until you press `Start` again.
 
 ---
 
@@ -198,11 +201,12 @@ Fine-tune Layer 7 routing policies and geosite/geoip database rulesets:
   - **Force Proxy Domains & IPs:** Always routed through the proxy tunnel.
   - **Block Domains & IPs:** Always dropped/blackholed.
   Tap **Save & Apply Geo Rules** to update routing rules.
-- **Geo Database Files (`geoip.dat` & `geosite.dat`):**
+- **Geo Database Files (`geoip.dat` & `geosite.dat`) & Geoview Browser:**
   - View live file existence, size (MB), installed ruleset provider, and last modified timestamp for both databases.
   - Switch seamlessly between **Iran Rules (Chocolate4U)** (`Chocolate4U/Iran-v2ray-rules`), **Iran Rules (FDeghy)** (`FDeghy/Iran-v2ray-rules`), and **Global Rules (Loyalsoldier)** (`Loyalsoldier/v2ray-rules-dat`) presets, or specify custom download URLs.
   - Check **Ignore SSL / TLS certificate errors** if downloading Geo files from custom mirrors or endpoints with TLS certificate issues.
   - Tap **Switch & Update Geo Files** (or **Update Geo Files**) to download the latest dat files directly over WAN without disconnecting your existing proxy session.
+  - Tap **Browse** (or use **Geoview (.dat Browser & Lookup)**) to inspect categories inside `geosite.dat` / `geoip.dat`, filter attributes (such as `@cn`, `@ads`), test which rule category matches a domain, IP, or CIDR, and add tags directly with **+ Direct**, **+ Proxy**, or **+ Block**.
 
 ---
 
@@ -236,6 +240,9 @@ Configure OpenWrt Passwall-style daemon, Netfilter, and Xray core settings under
 - **Xray Settings:**
   - Configure Xray **Log Level** and per-connection **Buffer Size (KiB)** (`policy.levels.0.bufferSize`).
   - Toggle **Enable Traffic Sniffing**, **Override Destination Address** (`routeOnly=false` + **Excluded Domains**), and **Fragment** (`finalmask` TLS ClientHello / TCP segmentation with packet mode, lengths, delays, and maxSplit).
+- **Passwall Helper & Notifications:**
+  - Toggle **Enable Android Notifications** for lifecycle alerts (connected, stopped, watchdog restarts, geo/subscription updates, boot autostart skipped, and Hotspot/USB Tether IP alerts).
+  - Verify companion APK installation status via **Check Helper App** or trigger a test alert with **Send Test Notification**.
 
 ---
 
@@ -251,31 +258,39 @@ Configure OpenWrt Passwall-style daemon, Netfilter, and Xray core settings under
 ```bash
 chmod +x build.sh
 
-# Default build (uses module.prop version or v1.2.0, auto versionCode):
+# Default build (uses module.prop version, auto versionCode, auto APK build if Android SDK present):
 ./build.sh
 
-# Or pass custom version and versionCode as build arguments:
-./build.sh v1.3.0 130
+# Pass custom version, versionCode, Xray version, target, geo source, and APK build mode:
+# ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
+./build.sh v1.2.9 129
 
-# Or via environment variables (including bundling FDeghy/Iran-v2ray-rules instead of Chocolate4U):
-MOD_VERSION=v1.3.0 MOD_VERSION_CODE=130 GEO_SOURCE=fdeghy ./build.sh
+# Or via environment variables (bundling FDeghy rules and skipping companion APK build):
+MOD_VERSION=v1.2.9 MOD_VERSION_CODE=129 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
-When pushing a Git tag (e.g. `git tag v1.2.1 && git push origin v1.2.1`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `121`), updates `module.prop`, builds universal ARMv7 & ARM64 binaries along with `XTLS/Xray-core` and `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` via `workflow_dispatch`) (`geoip.dat` & `geosite.dat`), and publishes a new GitHub Release.
+When pushing a Git tag (e.g. `git tag v1.2.9 && git push origin v1.2.9`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `129`), builds universal / ARM64 / ARMv7 Magisk/KernelSU ZIPs along with `XTLS/Xray-core`, `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` / `Loyalsoldier/v2ray-rules-dat` via `workflow_dispatch`), and the `PasswallHelper.apk` companion app (`passwall-helper-<ver>.apk`), then publishes a GitHub Release with commit notes.
 
 ## CLI Usage (ADB / Termux)
 
 ```bash
 su -c passwall status
+su -c passwall start
+su -c passwall stop                        # Stops engine and disables boot autostart until started again
+su -c passwall boot                        # Boot entrypoint (respects persisted stopped state)
 su -c passwall clients                     # Inspect connected hotspot & USB tethering clients
 su -c passwall clients flush               # Flush not-connected hotspot & USB tethering clients
-su -c passwall stop
-su -c passwall start
+su -c passwall geoview list [geosite|geoip] [filter]
+su -c passwall geoview view <geosite:tag|geoip:tag> [filter]
+su -c passwall geoview lookup <domain|ip|cidr> [all|geosite|geoip]
+su -c passwall notify <title> <msg> [info|success|warning|error] [tag]
 su -c passwall reset-config
 su -c passwall geo-source                  # Inspect configured & installed geo source
 su -c passwall update-geo                  # Update geoip.dat & geosite.dat from configured source
 su -c passwall update-geo fdeghy           # Switch to FDeghy/Iran-v2ray-rules and update
 su -c passwall update-geo chocolate4u      # Switch to Chocolate4U/Iran-v2ray-rules and update
+su -c passwall backup [file.json]          # Export backup bundle (stdout or file)
+su -c passwall restore <backup.json>       # Restore backup bundle
 ```
 
 ## Donations & Support
