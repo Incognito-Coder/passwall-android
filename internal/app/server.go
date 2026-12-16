@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"passwall-droid/internal/domain"
+	"passwall-droid/internal/geoview"
 	"passwall-droid/internal/protocol"
 	"passwall-droid/internal/sys"
 	"passwall-droid/web"
@@ -109,6 +111,9 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/dns", handleDNS)
 	mux.HandleFunc("/api/geo", handleGeo)
 	mux.HandleFunc("/api/geo/update", handleGeoUpdate)
+	mux.HandleFunc("/api/geo/view/tags", handleGeoviewTags)
+	mux.HandleFunc("/api/geo/view/entries", handleGeoviewEntries)
+	mux.HandleFunc("/api/geo/view/lookup", handleGeoviewLookup)
 	mux.HandleFunc("/api/sub", handleSubscriptions)
 	mux.HandleFunc("/api/ping", handlePing)
 	mux.HandleFunc("/api/nodes", handleNodes)
@@ -625,6 +630,63 @@ func handleGeoUpdate(w http.ResponseWriter, r *http.Request) {
 		"last_geo_update":      st.Geo.LastGeoUpdate,
 		"assets":               GetGeoAssetInfo(),
 	})
+}
+
+func handleGeoviewTags(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	res, err := GeoviewListTags(q.Get("file"), q.Get("q"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, geoview.ErrInvalidFile) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func handleGeoviewEntries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	offset, _ := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	res, err := GeoviewBrowseTag(q.Get("file"), q.Get("tag"), q.Get("attr"), q.Get("q"), offset, limit)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, geoview.ErrTagNotFound) || os.IsNotExist(err) {
+			status = http.StatusNotFound
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func handleGeoviewLookup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	q := r.URL.Query()
+	target := strings.TrimSpace(q.Get("q"))
+	if target == "" {
+		target = strings.TrimSpace(q.Get("query"))
+	}
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	res, err := GeoviewLookup(q.Get("file"), q.Get("mode"), target, limit)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 type subRequestPayload struct {

@@ -6,6 +6,16 @@ var clientFilterType = "all";
 var clientsReqSeq = 0;
 var flushingClients = false;
 var selectedUIDMap = {};
+var geoviewFile = "geosite";
+var geoviewTagsData = null;
+var geoviewSelectedTag = "";
+var geoviewSelectedAttr = "";
+var geoviewBrowseData = null;
+var geoviewOffset = 0;
+var geoviewLimit = 80;
+var geoviewTagsReqSeq = 0;
+var geoviewBrowseReqSeq = 0;
+var geoviewLookupReqSeq = 0;
 var subInitialized = false;
 var dnsInitialized = false;
 var settingsInitialized = false;
@@ -242,6 +252,9 @@ function loadGeo() {
         siteBox.innerHTML = "<span class=\"text-danger\">Not installed</span>";
       }
     }
+    if (!geoviewTagsData) {
+      loadGeoviewTags(false);
+    }
   });
 }
 
@@ -330,6 +343,7 @@ function updateGeoDatabases() {
       var res = {};
       try { res = JSON.parse(text); } catch (e) { }
       showMsg("Geo databases updated (" + geoSourceLabel(res.installed_geo_source || srcVal) + ").");
+      geoviewTagsData = null;
       loadGeo();
       refreshStatus();
     } else {
@@ -2267,3 +2281,376 @@ function saveDelaySettings() {
 applyThemeUI();
 refreshStatus();
 schedulePoll();
+
+function openGeoview(fileKind) {
+  selectGeoviewFile(fileKind);
+  var sec = document.getElementById("geoviewSection");
+  if (sec && sec.scrollIntoView) {
+    sec.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function selectGeoviewFile(fileKind) {
+  geoviewFile = (fileKind === "geoip") ? "geoip" : "geosite";
+  geoviewSelectedTag = "";
+  geoviewSelectedAttr = "";
+  geoviewBrowseData = null;
+  geoviewOffset = 0;
+  var gsBtn = document.getElementById("geoviewFile-geosite");
+  var giBtn = document.getElementById("geoviewFile-geoip");
+  if (gsBtn) gsBtn.className = (geoviewFile === "geosite") ? "btn-active" : "";
+  if (giBtn) giBtn.className = (geoviewFile === "geoip") ? "btn-active" : "";
+  loadGeoviewTags(true);
+}
+
+function loadGeoviewTags(resetEntryHint) {
+  var seq = ++geoviewTagsReqSeq;
+  var listEl = document.getElementById("geoviewTagList");
+  var badgeEl = document.getElementById("geoviewMetaBadge");
+  if (listEl) listEl.innerHTML = "<div class=\"meta\" style=\"padding:10px\">Loading " + esc(geoviewFile) + ".dat tags...</div>";
+  if (resetEntryHint) {
+    renderGeoviewEmptyEntries("Select a category on the left or run Lookup above.");
+  }
+  req("GET", "/api/geo/view/tags?file=" + encodeURIComponent(geoviewFile), null, function (code, text) {
+    if (seq !== geoviewTagsReqSeq) return;
+    if (code !== 200) {
+      if (badgeEl) badgeEl.innerHTML = "Error";
+      if (listEl) listEl.innerHTML = "<div class=\"meta text-danger\" style=\"padding:10px\">Failed loading tags</div>";
+      return;
+    }
+    var data = JSON.parse(text);
+    geoviewTagsData = data;
+    if (!data.exists) {
+      if (badgeEl) badgeEl.innerHTML = "Missing file";
+      if (listEl) listEl.innerHTML = "<div class=\"meta text-danger\" style=\"padding:10px\">" + esc(data.file) + ".dat is not installed.</div>";
+      return;
+    }
+    if (badgeEl) {
+      badgeEl.innerHTML = esc(data.file) + ": " + data.tag_count + " tags · " + Number(data.total_rules || 0).toLocaleString() + " rules";
+    }
+    renderGeoviewTags();
+  });
+}
+
+function renderGeoviewTags() {
+  var listEl = document.getElementById("geoviewTagList");
+  if (!listEl) return;
+  if (!geoviewTagsData || !geoviewTagsData.exists) return;
+
+  var q = "";
+  var searchEl = document.getElementById("geoviewTagSearch");
+  if (searchEl) q = searchEl.value.trim().toLowerCase();
+  var qNoAt = q.replace(/^@/, "");
+
+  var tags = geoviewTagsData.tags || [];
+  var filtered = [];
+  for (var i = 0; i < tags.length; i++) {
+    var t = tags[i];
+    if (q) {
+      var tagHit = (t.tag || "").toLowerCase().indexOf(q) !== -1;
+      var attrHit = false;
+      var attrs = t.attributes || [];
+      for (var j = 0; j < attrs.length; j++) {
+        if (attrs[j].toLowerCase().indexOf(qNoAt) !== -1) { attrHit = true; break; }
+      }
+      if (q.charAt(0) === "@" ? !attrHit : (!tagHit && !attrHit)) continue;
+    }
+    filtered.push(t);
+  }
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = "<div class=\"meta\" style=\"padding:10px\">No matching categories found.</div>";
+    return;
+  }
+
+  var html = "";
+  var renderCap = Math.min(filtered.length, 400);
+  for (var i = 0; i < renderCap; i++) {
+    var item = filtered[i];
+    var activeCls = (item.tag === geoviewSelectedTag) ? " active" : "";
+    var attrTxt = (item.attributes && item.attributes.length > 0)
+      ? ("<div class=\"node-sub\">@" + esc(item.attributes.slice(0, 4).join(" @")) + (item.attributes.length > 4 ? " ..." : "") + "</div>")
+      : "";
+    html += "<div class=\"geoview-tag-row" + activeCls + "\" data-tag=\"" + escAttr(item.tag) + "\" onclick=\"selectGeoviewTagFromRow(this)\">" +
+      "<div class=\"geoview-row-main\"><div class=\"geoview-rule-text\">" + esc(item.rule_tag) + "</div>" + attrTxt + "</div>" +
+      "<span class=\"badge-ver\">" + item.count + "</span>" +
+      "</div>";
+  }
+  if (filtered.length > renderCap) {
+    html += "<div class=\"meta\" style=\"padding:8px 10px\">Showing first " + renderCap + " of " + filtered.length + " matching tags — narrow your filter to see more.</div>";
+  }
+  listEl.innerHTML = html;
+}
+
+function selectGeoviewTagFromRow(el) {
+  if (!el) return;
+  selectGeoviewTag(el.getAttribute("data-tag") || "", "");
+}
+
+function selectGeoviewTag(tag, attr, fileOverride) {
+  if (fileOverride && fileOverride !== geoviewFile) {
+    geoviewFile = (fileOverride === "geoip") ? "geoip" : "geosite";
+    var gsBtn = document.getElementById("geoviewFile-geosite");
+    var giBtn = document.getElementById("geoviewFile-geoip");
+    if (gsBtn) gsBtn.className = (geoviewFile === "geosite") ? "btn-active" : "";
+    if (giBtn) giBtn.className = (geoviewFile === "geoip") ? "btn-active" : "";
+    loadGeoviewTags(false);
+  }
+  geoviewSelectedTag = tag || "";
+  geoviewSelectedAttr = attr || "";
+  geoviewOffset = 0;
+  var entrySearchEl = document.getElementById("geoviewEntrySearch");
+  if (entrySearchEl) entrySearchEl.value = "";
+  renderGeoviewTags();
+  loadGeoviewEntries(0);
+}
+
+function renderGeoviewEmptyEntries(message) {
+  var lblEl = document.getElementById("geoviewActiveTagLabel");
+  var addEl = document.getElementById("geoviewTagAddBtns");
+  var chipsEl = document.getElementById("geoviewAttrChips");
+  var listEl = document.getElementById("geoviewEntryList");
+  var pagerEl = document.getElementById("geoviewPager");
+  if (lblEl) lblEl.innerHTML = "Select a category tag";
+  if (addEl) addEl.className = "row hidden";
+  if (chipsEl) { chipsEl.innerHTML = ""; chipsEl.className = "chip-row hidden"; }
+  if (listEl) listEl.innerHTML = "<div class=\"meta\" style=\"padding:10px\">" + esc(message) + "</div>";
+  if (pagerEl) pagerEl.className = "geoview-pager hidden";
+}
+
+function loadGeoviewEntries(offset) {
+  if (!geoviewSelectedTag) {
+    renderGeoviewEmptyEntries("Select a category on the left or run Lookup above.");
+    return;
+  }
+  geoviewOffset = Math.max(0, offset || 0);
+  var seq = ++geoviewBrowseReqSeq;
+  var qEl = document.getElementById("geoviewEntrySearch");
+  var q = qEl ? qEl.value.trim() : "";
+  var listEl = document.getElementById("geoviewEntryList");
+  if (listEl) listEl.innerHTML = "<div class=\"meta\" style=\"padding:10px\">Decoding rules...</div>";
+
+  var url = "/api/geo/view/entries?file=" + encodeURIComponent(geoviewFile) +
+    "&tag=" + encodeURIComponent(geoviewSelectedTag) +
+    "&attr=" + encodeURIComponent(geoviewSelectedAttr) +
+    "&q=" + encodeURIComponent(q) +
+    "&offset=" + geoviewOffset +
+    "&limit=" + geoviewLimit;
+
+  req("GET", url, null, function (code, text) {
+    if (seq !== geoviewBrowseReqSeq) return;
+    if (code !== 200) {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      renderGeoviewEmptyEntries("Error: " + (err.error || text));
+      return;
+    }
+    geoviewBrowseData = JSON.parse(text);
+    renderGeoviewEntries();
+  });
+}
+
+function pageGeoviewEntries(dir) {
+  var nextOffset = Math.max(0, geoviewOffset + (dir * geoviewLimit));
+  loadGeoviewEntries(nextOffset);
+}
+
+function setGeoviewAttrFilter(btn) {
+  geoviewSelectedAttr = btn ? (btn.getAttribute("data-attr") || "") : "";
+  loadGeoviewEntries(0);
+}
+
+function renderGeoviewEntries() {
+  var d = geoviewBrowseData;
+  if (!d) return;
+  var lblEl = document.getElementById("geoviewActiveTagLabel");
+  var addEl = document.getElementById("geoviewTagAddBtns");
+  var chipsEl = document.getElementById("geoviewAttrChips");
+  var listEl = document.getElementById("geoviewEntryList");
+  var pagerEl = document.getElementById("geoviewPager");
+  var pageInfoEl = document.getElementById("geoviewPageInfo");
+  var prevBtn = document.getElementById("btnGeoviewPrev");
+  var nextBtn = document.getElementById("btnGeoviewNext");
+
+  if (lblEl) {
+    lblEl.innerHTML = esc(d.rule_tag) + " <span class=\"text-muted\" style=\"font-weight:500\">(" + d.filtered + (d.filtered !== d.total ? " / " + d.total : "") + ")</span>" +
+      (d.inverse_match ? " <span class=\"badge-warn\">inverse</span>" : "");
+  }
+  if (addEl) addEl.className = "row";
+
+  if (chipsEl) {
+    var attrKeys = d.attributes ? Object.keys(d.attributes).sort() : [];
+    if (attrKeys.length > 0) {
+      var chipsHtml = "<button class=\"btn-sm" + (geoviewSelectedAttr === "" ? " btn-active" : "") + "\" type=\"button\" data-attr=\"\" onclick=\"setGeoviewAttrFilter(this)\">All (" + d.total + ")</button>";
+      for (var k = 0; k < attrKeys.length; k++) {
+        var ak = attrKeys[k];
+        var cls = (geoviewSelectedAttr === ak) ? "btn-sm btn-active" : "btn-sm";
+        chipsHtml += "<button class=\"" + cls + "\" type=\"button\" data-attr=\"" + escAttr(ak) + "\" onclick=\"setGeoviewAttrFilter(this)\">@" + esc(ak) + " (" + d.attributes[ak] + ")</button>";
+      }
+      chipsEl.innerHTML = chipsHtml;
+      chipsEl.className = "chip-row";
+    } else {
+      chipsEl.innerHTML = "";
+      chipsEl.className = "chip-row hidden";
+    }
+  }
+
+  var items = d.items || [];
+  if (listEl) {
+    if (items.length === 0) {
+      listEl.innerHTML = "<div class=\"meta\" style=\"padding:10px\">No entries match this filter.</div>";
+    } else {
+      var html = "";
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var metaParts = [];
+        if (it.family) metaParts.push(it.family);
+        else if (it.type) metaParts.push(it.type);
+        if (it.attributes && it.attributes.length > 0) metaParts.push("@" + it.attributes.join(" @"));
+        var subHtml = metaParts.length > 0 ? ("<div class=\"node-sub\">" + esc(metaParts.join(" · ")) + "</div>") : "";
+        html += "<div class=\"geoview-entry-row\">" +
+          "<div class=\"geoview-row-main\"><div class=\"geoview-rule-text\">" + esc(it.rule) + "</div>" + subHtml + "</div>" +
+          "<div class=\"row\">" +
+          "<button class=\"btn-sm\" type=\"button\" data-rule=\"" + escAttr(it.rule) + "\" onclick=\"addGeoviewRuleFromBtn(this,'direct')\">+ Direct</button>" +
+          "<button class=\"btn-sm btn-blue\" type=\"button\" data-rule=\"" + escAttr(it.rule) + "\" onclick=\"addGeoviewRuleFromBtn(this,'proxy')\">+ Proxy</button>" +
+          "<button class=\"btn-sm btn-red\" type=\"button\" data-rule=\"" + escAttr(it.rule) + "\" onclick=\"addGeoviewRuleFromBtn(this,'block')\">+ Block</button>" +
+          "</div></div>";
+      }
+      listEl.innerHTML = html;
+    }
+  }
+
+  if (pagerEl && pageInfoEl) {
+    if (d.filtered > 0) {
+      pagerEl.className = "geoview-pager";
+      var startNum = d.offset + 1;
+      var endNum = d.offset + items.length;
+      pageInfoEl.innerHTML = "Showing " + startNum + "–" + endNum + " of " + d.filtered;
+      if (prevBtn) prevBtn.disabled = (d.offset <= 0);
+      if (nextBtn) nextBtn.disabled = !d.has_more;
+    } else {
+      pagerEl.className = "geoview-pager hidden";
+    }
+  }
+}
+
+function runGeoviewLookup() {
+  var inpEl = document.getElementById("geoviewLookupInput");
+  var modeEl = document.getElementById("geoviewLookupMode");
+  var resEl = document.getElementById("geoviewLookupResults");
+  var q = inpEl ? inpEl.value.trim() : "";
+  if (!q) {
+    if (resEl) { resEl.innerHTML = ""; resEl.className = "hidden mb-10"; }
+    showMsg("Enter a domain, IP, CIDR, or search keyword.");
+    return;
+  }
+  var mode = modeEl ? modeEl.value : "auto";
+  var seq = ++geoviewLookupReqSeq;
+  if (resEl) {
+    resEl.className = "section-box mb-10";
+    resEl.innerHTML = "<div class=\"meta\" style=\"margin:0\">Scanning installed .dat files for <b>" + esc(q) + "</b>...</div>";
+  }
+
+  req("GET", "/api/geo/view/lookup?file=all&mode=" + encodeURIComponent(mode) + "&q=" + encodeURIComponent(q), null, function (code, text) {
+    if (seq !== geoviewLookupReqSeq) return;
+    if (!resEl) return;
+    if (code !== 200) {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      resEl.className = "notice-bar mb-10";
+      resEl.innerHTML = esc(err.error || text);
+      return;
+    }
+    var data = JSON.parse(text);
+    renderGeoviewLookupResults(data);
+  });
+}
+
+function renderGeoviewLookupResults(data) {
+  var resEl = document.getElementById("geoviewLookupResults");
+  if (!resEl) return;
+  var matches = data.matches || [];
+  var head = "<div class=\"header\" style=\"margin-bottom:6px\">" +
+    "<div class=\"section-heading\" style=\"margin-bottom:0\">Lookup (" + esc(data.kind) + "): <code>" + esc(data.query) + "</code> · " + data.total_matches + " match" + (data.total_matches === 1 ? "" : "es") + "</div>" +
+    "<button class=\"btn-sm\" type=\"button\" onclick=\"clearGeoviewLookup()\">Close</button>" +
+    "</div>";
+
+  if (matches.length === 0) {
+    resEl.className = "section-box mb-10";
+    resEl.innerHTML = head + "<div class=\"meta\" style=\"margin:0\">No matching categories or rules found in " + esc((data.scanned_files || []).join(", ") || "installed .dat files") + ".</div>";
+    return;
+  }
+
+  var html = head + "<div class=\"geoview-list\" style=\"max-height:240px\">";
+  for (var i = 0; i < matches.length; i++) {
+    var m = matches[i];
+    var attrTxt = (m.attributes && m.attributes.length > 0) ? (" · @" + esc(m.attributes.join(" @"))) : "";
+    var countTxt = (m.total_matched > 1) ? (" (" + m.total_matched + " matches)") : "";
+    html += "<div class=\"geoview-entry-row\">" +
+      "<div class=\"geoview-row-main\">" +
+      "<div class=\"geoview-rule-text\"><b>" + esc(m.rule_tag) + "</b> <span class=\"text-muted\">→ " + esc(m.matched_rule) + esc(countTxt) + attrTxt + "</span></div>" +
+      "</div>" +
+      "<div class=\"row\">" +
+      "<button class=\"btn-sm\" type=\"button\" data-file=\"" + escAttr(m.file) + "\" data-tag=\"" + escAttr(m.tag) + "\" onclick=\"browseLookupMatch(this)\">Browse</button>" +
+      "<button class=\"btn-sm\" type=\"button\" data-rule=\"" + escAttr(m.rule_tag) + "\" onclick=\"addGeoviewRuleFromBtn(this,'direct')\">+ Direct</button>" +
+      "<button class=\"btn-sm btn-blue\" type=\"button\" data-rule=\"" + escAttr(m.rule_tag) + "\" onclick=\"addGeoviewRuleFromBtn(this,'proxy')\">+ Proxy</button>" +
+      "<button class=\"btn-sm btn-red\" type=\"button\" data-rule=\"" + escAttr(m.rule_tag) + "\" onclick=\"addGeoviewRuleFromBtn(this,'block')\">+ Block</button>" +
+      "</div></div>";
+  }
+  html += "</div>";
+  resEl.className = "section-box mb-10";
+  resEl.innerHTML = html;
+}
+
+function clearGeoviewLookup() {
+  var resEl = document.getElementById("geoviewLookupResults");
+  if (resEl) { resEl.innerHTML = ""; resEl.className = "hidden mb-10"; }
+}
+
+function browseLookupMatch(btn) {
+  if (!btn) return;
+  selectGeoviewTag(btn.getAttribute("data-tag") || "", "", btn.getAttribute("data-file") || "geosite");
+}
+
+function addSelectedGeoviewTag(target) {
+  if (!geoviewBrowseData || !geoviewBrowseData.rule_tag) return;
+  addGeoviewRule(target, geoviewBrowseData.rule_tag);
+}
+
+function addGeoviewRuleFromBtn(btn, target) {
+  if (!btn) return;
+  addGeoviewRule(target, btn.getAttribute("data-rule") || "");
+}
+
+function addGeoviewRule(target, ruleText) {
+  var rule = String(ruleText || "").trim();
+  if (!rule) return;
+  var lower = rule.toLowerCase();
+  var isIPRule = lower.indexOf("geoip:") === 0 ||
+    /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(rule) ||
+    (rule.indexOf(":") !== -1 && lower.indexOf("domain:") !== 0 && lower.indexOf("full:") !== 0 && lower.indexOf("keyword:") !== 0 && lower.indexOf("regexp:") !== 0 && lower.indexOf("geosite:") !== 0);
+  var boxMap = {
+    direct: isIPRule ? "geoDirectIPs" : "geoDirectDomains",
+    proxy: isIPRule ? "geoProxyIPs" : "geoProxyDomains",
+    block: isIPRule ? "geoBlockIPs" : "geoBlockDomains"
+  };
+  var labelMap = { direct: "Direct / Bypass", proxy: "Force Proxy", block: "Block" };
+  var boxId = boxMap[target];
+  var box = boxId ? document.getElementById(boxId) : null;
+  if (!box) return;
+
+  var lines = box.value.split("\n");
+  var cleaned = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (!line) continue;
+    if (line.toLowerCase() === lower) {
+      showMsg("\"" + esc(rule) + "\" is already in " + labelMap[target] + " list.");
+      return;
+    }
+    cleaned.push(line);
+  }
+  cleaned.push(rule);
+  box.value = cleaned.join("\n");
+  showMsg("Added \"" + esc(rule) + "\" to " + labelMap[target] + " (" + (isIPRule ? "IPs" : "Domains") + "). Tap Save & Apply Geo Rules to apply.");
+}

@@ -119,6 +119,10 @@ func RunCLIAction(action string, args []string) bool {
 		fmt.Print(sys.FormatTetherClientsSummary(GetTetherClients()))
 		return true
 
+	case "geoview":
+		handleCLIGeoview(binName, args)
+		return true
+
 	case "boot":
 		if pid, ok := isRunning(); ok {
 			fmt.Printf("Already running (PID %d)\n", pid)
@@ -147,7 +151,7 @@ func RunCLIAction(action string, args []string) bool {
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|geoview [list|view|lookup]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true
@@ -203,6 +207,77 @@ func handleCLIUpdateGeo(args []string) {
 		fmt.Println("Geo databases updated successfully. Sent reload signal to passwall-droid.")
 	} else {
 		fmt.Println("Geo databases updated successfully.")
+	}
+}
+
+func handleCLIGeoview(binName string, args []string) {
+	sub := "list"
+	if len(args) >= 3 && strings.TrimSpace(args[2]) != "" {
+		sub = strings.ToLower(strings.TrimSpace(args[2]))
+	}
+	switch sub {
+	case "list":
+		fileArg, queryArg := "", ""
+		if len(args) >= 4 {
+			fileArg = strings.TrimSpace(args[3])
+		}
+		if len(args) >= 5 {
+			queryArg = strings.TrimSpace(args[4])
+		}
+		res, err := GeoviewListTags(fileArg, queryArg)
+		if err != nil {
+			fmt.Printf("Geoview list failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(FormatGeoviewListSummary(res))
+	case "view":
+		if len(args) < 4 || strings.TrimSpace(args[3]) == "" {
+			fmt.Printf("Usage: %s geoview view <geosite|geoip|geosite:tag|geoip:tag> [tag[@attr]] [filter]\n", binName)
+			os.Exit(1)
+		}
+		arg3 := strings.TrimSpace(args[3])
+		fileArg, tagArg, queryArg := "", "", ""
+		lower3 := strings.ToLower(arg3)
+		if strings.HasPrefix(lower3, "geosite:") || strings.HasPrefix(lower3, "geoip:") {
+			tagArg = arg3
+			if len(args) >= 5 {
+				queryArg = strings.TrimSpace(args[4])
+			}
+		} else {
+			fileArg = arg3
+			if len(args) < 5 || strings.TrimSpace(args[4]) == "" {
+				fmt.Printf("Usage: %s geoview view <geosite|geoip> <tag[@attr]> [filter]\n", binName)
+				os.Exit(1)
+			}
+			tagArg = strings.TrimSpace(args[4])
+			if len(args) >= 6 {
+				queryArg = strings.TrimSpace(args[5])
+			}
+		}
+		res, err := GeoviewBrowseTag(fileArg, tagArg, "", queryArg, 0, 200)
+		if err != nil {
+			fmt.Printf("Geoview view failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(FormatGeoviewBrowseSummary(res))
+	case "lookup":
+		if len(args) < 4 || strings.TrimSpace(args[3]) == "" {
+			fmt.Printf("Usage: %s geoview lookup <domain-or-ip-or-keyword> [all|geosite|geoip]\n", binName)
+			os.Exit(1)
+		}
+		fileFilter := "all"
+		if len(args) >= 5 && strings.TrimSpace(args[4]) != "" {
+			fileFilter = strings.TrimSpace(args[4])
+		}
+		res, err := GeoviewLookup(fileFilter, "auto", strings.TrimSpace(args[3]), 100)
+		if err != nil {
+			fmt.Printf("Geoview lookup failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(FormatGeoviewLookupSummary(res))
+	default:
+		fmt.Printf("Usage: %s geoview [list [geosite|geoip] [filter]|view <geosite|geoip> <tag[@attr]> [filter]|lookup <domain-or-ip> [all|geosite|geoip]]\n", binName)
+		os.Exit(1)
 	}
 }
 

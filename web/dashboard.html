@@ -449,11 +449,17 @@
 
         <div class="field-grid mb-10">
           <div class="stat-box">
-            <div class="stat-lbl">geoip.dat</div>
+            <div class="header" style="margin-bottom:4px">
+              <div class="stat-lbl" style="margin-bottom:0">geoip.dat</div>
+              <button id="btnBrowseGeoip" class="btn-sm" type="button" onclick="openGeoview('geoip')">Browse</button>
+            </div>
             <div id="geoipStatus" class="meta" style="margin:4px 0 0">Status: Loading...</div>
           </div>
           <div class="stat-box">
-            <div class="stat-lbl">geosite.dat</div>
+            <div class="header" style="margin-bottom:4px">
+              <div class="stat-lbl" style="margin-bottom:0">geosite.dat</div>
+              <button id="btnBrowseGeosite" class="btn-sm" type="button" onclick="openGeoview('geosite')">Browse</button>
+            </div>
             <div id="geositeStatus" class="meta" style="margin:4px 0 0">Status: Loading...</div>
           </div>
         </div>
@@ -494,6 +500,70 @@
             <button id="btnUpdateGeo" class="btn-blue flex-2" type="button" onclick="updateGeoDatabases()">Switch &amp;
               Update Geo Files</button>
             <button id="btnSaveGeoSource" class="flex-1" type="button" onclick="saveGeoSource()">Save URLs</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-divider" id="geoviewSection">
+        <div class="header">
+          <div>
+            <div class="panel-heading" style="margin-bottom:2px">Geoview (.dat Browser &amp; Lookup)</div>
+            <div class="node-sub-prose" style="margin-top:0">Browse categories in <code>geosite.dat</code> / <code>geoip.dat</code>, test where a domain or IP matches, and add rules directly.</div>
+          </div>
+          <div class="row">
+            <span id="geoviewMetaBadge" class="badge-ver">Not loaded</span>
+            <button id="btnGeoviewReload" class="btn-sm" type="button" onclick="loadGeoviewTags(true)">Refresh</button>
+          </div>
+        </div>
+
+        <div class="geoview-toolbar">
+          <div class="seg-track">
+            <button id="geoviewFile-geosite" class="btn-active" type="button" onclick="selectGeoviewFile('geosite')">geosite.dat</button>
+            <button id="geoviewFile-geoip" type="button" onclick="selectGeoviewFile('geoip')">geoip.dat</button>
+          </div>
+          <div class="geoview-lookup-bar">
+            <select id="geoviewLookupMode">
+              <option value="auto">Auto (Match / Search)</option>
+              <option value="match">Match Domain / IP</option>
+              <option value="search">Search All Rules</option>
+            </select>
+            <input id="geoviewLookupInput" type="text"
+              placeholder="Test domain, IP, CIDR, or search keyword..."
+              onkeydown="if(event.key==='Enter'){event.preventDefault();runGeoviewLookup();}">
+            <button id="btnGeoviewLookup" class="btn-blue" type="button" onclick="runGeoviewLookup()">Lookup</button>
+          </div>
+        </div>
+
+        <div id="geoviewLookupResults" class="hidden mb-10"></div>
+
+        <div class="geoview-grid">
+          <div class="geoview-pane">
+            <input id="geoviewTagSearch" type="text" placeholder="Filter tags (e.g. ir, ads, telegram, cn)..."
+              oninput="renderGeoviewTags()">
+            <div id="geoviewTagList" class="geoview-list">Loading categories...</div>
+          </div>
+
+          <div class="geoview-pane">
+            <div class="header" style="margin-bottom:6px">
+              <div id="geoviewActiveTagLabel" class="section-heading" style="margin-bottom:0">Select a category tag</div>
+              <div id="geoviewTagAddBtns" class="row hidden">
+                <button class="btn-sm" type="button" onclick="addSelectedGeoviewTag('direct')">+ Direct</button>
+                <button class="btn-sm btn-blue" type="button" onclick="addSelectedGeoviewTag('proxy')">+ Proxy</button>
+                <button class="btn-sm btn-red" type="button" onclick="addSelectedGeoviewTag('block')">+ Block</button>
+              </div>
+            </div>
+            <div id="geoviewAttrChips" class="chip-row hidden"></div>
+            <div class="geoview-entry-tools">
+              <input id="geoviewEntrySearch" type="text" placeholder="Filter domains or CIDRs in selected tag..."
+                onkeydown="if(event.key==='Enter'){event.preventDefault();loadGeoviewEntries(0);}">
+              <button id="btnGeoviewFilterEntries" class="btn-sm" type="button" onclick="loadGeoviewEntries(0)">Filter</button>
+            </div>
+            <div id="geoviewEntryList" class="geoview-list">Select a category on the left or run Lookup above.</div>
+            <div id="geoviewPager" class="geoview-pager hidden">
+              <button id="btnGeoviewPrev" class="btn-sm" type="button" onclick="pageGeoviewEntries(-1)">Prev</button>
+              <span id="geoviewPageInfo" class="meta" style="margin:0">--</span>
+              <button id="btnGeoviewNext" class="btn-sm" type="button" onclick="pageGeoviewEntries(1)">Next</button>
+            </div>
           </div>
         </div>
       </div>
