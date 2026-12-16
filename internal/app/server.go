@@ -123,6 +123,8 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/settings/delay", handleDelaySettings)
 	mux.HandleFunc("/api/settings/forwarding", handleForwardingSettings)
 	mux.HandleFunc("/api/settings/xray", handleXraySettings)
+	mux.HandleFunc("/api/settings/notify", handleNotifySettings)
+	mux.HandleFunc("/api/notify/test", handleNotifyTest)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -156,6 +158,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"running":               active,
 		"service_enabled":       st.IsServiceEnabled(),
+		"notifications_enabled": st.IsNotificationsEnabled(),
 		"daemon_pid":            daemonPID,
 		"net_mode":              netMode,
 		"proxy_mode":            st.ProxyMode,
@@ -1511,6 +1514,73 @@ func handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = RestartProxyEngine()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Config reset to factory default"})
+}
+
+func handleNotifySettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+		writeJSON(w, http.StatusOK, GetNotifyStatus(refresh))
+	case http.MethodPost:
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+			return
+		}
+		if req.Enabled != nil {
+			if err := SetNotificationsEnabled(*req.Enabled); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			log.Printf("[passwall-droid] android notifications enabled=%v", *req.Enabled)
+		}
+		writeJSON(w, http.StatusOK, GetNotifyStatus(true))
+	default:
+		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
+	}
+}
+
+func handleNotifyTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Title   string `json:"title"`
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Tag     string `json:"tag"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = "Passwall Helper"
+	}
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		msg = "Test notification from Passwall Android WebUI."
+	}
+	level := sys.NormalizeNotifyType(req.Type)
+	if strings.TrimSpace(req.Type) == "" {
+		level = "success"
+	}
+	if err := SendNotificationNow(title, msg, level, strings.TrimSpace(req.Tag)); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, sys.ErrNotifyHelperNotInstalled) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"status":  "ok",
+		"message": "Notification dispatched to Passwall Helper.",
+	})
 }
 
 func handleLogs(w http.ResponseWriter, r *http.Request) {

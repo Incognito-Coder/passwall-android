@@ -47,6 +47,23 @@ jobs:
           go-version: '1.23'
           cache: true
 
+      - name: Set up Java & Android SDK for Passwall Helper
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Android SDK Platform 37
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;36.0.0"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
       - name: Resolve latest Xray-core release tag
         id: xray
         env:
@@ -68,6 +85,7 @@ jobs:
 
       - name: Build Magisk ZIP packages (Universal + ARM64 + ARMv7)
         env:
+          BUILD_APK: 'true'
           XRAY_VER: ${{ steps.xray.outputs.tag }}
           INPUT_MOD_VER: ${{ github.event.inputs.module_version }}
           INPUT_MOD_CODE: ${{ github.event.inputs.module_version_code }}
@@ -160,3 +178,5 @@ jobs:
             passwall-android-${{ env.MOD_VER }}-arm64-v8a.zip.sha256
             passwall-android-${{ env.MOD_VER }}-armeabi-v7a.zip
             passwall-android-${{ env.MOD_VER }}-armeabi-v7a.zip.sha256
+            passwall-helper-${{ env.MOD_VER }}.apk
+            passwall-helper-${{ env.MOD_VER }}.apk.sha256

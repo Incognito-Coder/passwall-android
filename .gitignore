@@ -4,6 +4,7 @@ tmp_dl/
 tmp_ext/
 .cache/
 *.zip
+*.apk
 *.sha256
 
 # Binaries
@@ -15,3 +16,10 @@ passwall-droid
 Thumbs.db
 .idea/
 .vscode/
+
+# Android companion app build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+out/

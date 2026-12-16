@@ -2176,6 +2176,72 @@ function loadSettings() {
     if (code !== 200) return;
     try { applyXraySettingsUI(JSON.parse(text)); } catch (e) { }
   });
+  loadNotifySettings(true);
+}
+
+function applyNotifySettingsUI(d) {
+  if (!d) d = {};
+  var chk = document.getElementById("notifyEnabledChk");
+  if (chk) chk.checked = (d.enabled !== false);
+  var badge = document.getElementById("notifyHelperBadge");
+  var meta = document.getElementById("notifyHelperMeta");
+  var installed = !!d.helper_installed;
+  if (badge) {
+    badge.className = installed ? "badge on" : "badge-ver";
+    badge.innerHTML = installed ? "HELPER INSTALLED" : "NOT INSTALLED";
+  }
+  if (meta) {
+    var pkg = d.helper_package || "com.incognito.notificationhelper";
+    if (installed) {
+      meta.innerHTML = "Package: " + esc(pkg) + " (ready — ensure Notifications permission is allowed on Android 13+)";
+    } else {
+      meta.innerHTML = "Companion APK (" + esc(pkg) + ") not detected. Install PasswallHelper.apk from module release assets and open once.";
+    }
+  }
+}
+
+function loadNotifySettings(refresh) {
+  var q = refresh ? "?refresh=1" : "";
+  req("GET", "/api/settings/notify" + q, null, function (code, text) {
+    if (code !== 200) return;
+    try { applyNotifySettingsUI(JSON.parse(text)); } catch (e) { }
+  });
+}
+
+function saveNotifySettings(enabled) {
+  req("POST", "/api/settings/notify", { enabled: !!enabled }, function (code, text) {
+    if (code === 200) {
+      try { applyNotifySettingsUI(JSON.parse(text)); } catch (e) { }
+      showMsg("Android notifications " + (enabled ? "enabled." : "disabled."));
+      refreshStatus();
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Notification settings error: " + (err.error || text));
+    }
+  });
+}
+
+function sendTestNotification() {
+  var btn = document.getElementById("btnSendTestNotify");
+  if (btn) btn.disabled = true;
+  showMsg("Sending test notification to Passwall Helper...");
+  req("POST", "/api/notify/test", {
+    title: "Passwall Helper",
+    message: "Test notification from Passwall Android WebUI.",
+    type: "success",
+    tag: "passwall-test"
+  }, function (code, text) {
+    if (btn) btn.disabled = false;
+    loadNotifySettings(true);
+    if (code === 200) {
+      showMsg("Test notification sent.");
+    } else {
+      var err = {};
+      try { err = JSON.parse(text); } catch (e) { }
+      showMsg("Notify error: " + (err.error || text));
+    }
+  });
 }
 
 function saveForwardingSettings() {

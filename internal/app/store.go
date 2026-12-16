@@ -241,6 +241,7 @@ func SanitizePanelState(st *PanelState) {
 		}
 	}
 	ensureBoolPtrDefault(&st.ServiceEnabled)
+	ensureBoolPtrDefault(&st.Notifications)
 	ensureBoolPtrDefault(&st.DNS.DNSRedirect)
 	ensureBoolPtrDefault(&st.Geo.BypassIran)
 	ensureBoolPtrDefault(&st.Geo.BypassCN)
@@ -298,6 +299,7 @@ func SanitizePanelState(st *PanelState) {
 func ClonePanelState(st PanelState) PanelState {
 	out := st
 	out.ServiceEnabled = domain.CloneBoolPtr(st.ServiceEnabled)
+	out.Notifications = domain.CloneBoolPtr(st.Notifications)
 	if st.Subscriptions != nil {
 		out.Subscriptions = make([]SubProfile, len(st.Subscriptions))
 		for i, s := range st.Subscriptions {
@@ -473,6 +475,13 @@ func SaveState(st PanelState) error {
 func SetServiceEnabled(enabled bool) error {
 	st := LoadState()
 	st.ServiceEnabled = domain.BoolPtr(enabled)
+	return SaveState(st)
+}
+
+// SetNotificationsEnabled persists whether Passwall should send native Android notifications via Passwall Helper.
+func SetNotificationsEnabled(enabled bool) error {
+	st := LoadState()
+	st.Notifications = domain.BoolPtr(enabled)
 	return SaveState(st)
 }
 
@@ -776,5 +785,11 @@ func UpdateGeoAssetsWithOptions(geoSource, geoIPURL, geoSiteURL string, insecure
 	_ = SaveState(st)
 
 	_ = RestartEngineIfActive()
+	notifyAsync("geo_update", 0,
+		"Geo Rulesets Updated",
+		fmt.Sprintf("Updated geoip.dat & geosite.dat (%s).", resolvedSource),
+		"success",
+		"passwall-geo",
+	)
 	return nil
 }

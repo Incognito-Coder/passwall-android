@@ -889,6 +889,34 @@
       </div>
 
       <button id="btnSaveXraySettings" class="btn-green btn-full" type="button" onclick="saveXraySettings()">Save &amp; Apply Xray Settings</button>
+
+      <div class="section-divider" id="notifySettingsSection">
+        <div class="header">
+          <div>
+            <div class="panel-heading" style="margin-bottom:2px">Passwall Helper &amp; Notifications</div>
+            <div class="node-sub-prose" style="margin-top:0">Send native Android status notifications for connection changes, crashes, and geo/subscription updates via the companion APK (<code>com.incognito.notificationhelper</code>) and <code>/system/bin/notify</code>.</div>
+          </div>
+          <span id="notifyHelperBadge" class="badge-ver">Checking...</span>
+        </div>
+
+        <label class="toggle-row mb-10">
+          <span class="toggle-copy">
+            <b>Enable Android Notifications</b>
+            <span class="node-sub-prose">Push lifecycle alerts (connected, stopped, watchdog restarts, geo updates) when the Passwall Helper app is installed and granted notification permission.</span>
+          </span>
+          <span class="switch">
+            <input id="notifyEnabledChk" type="checkbox" checked onchange="saveNotifySettings(this.checked)">
+            <span class="slider"></span>
+          </span>
+        </label>
+
+        <div id="notifyHelperMeta" class="meta-mono mb-10">Checking Passwall Helper companion APK...</div>
+
+        <div class="row">
+          <button id="btnSendTestNotify" class="btn-blue flex-1" type="button" onclick="sendTestNotification()">Send Test Notification</button>
+          <button id="btnCheckNotifyHelper" class="flex-1" type="button" onclick="loadNotifySettings(true)">Check Helper App</button>
+        </div>
+      </div>
     </div>
 
     <div id="p-logs" class="card hidden">

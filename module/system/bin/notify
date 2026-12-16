@@ -1,0 +1,32 @@
+#!/system/bin/sh
+PKG="com.incognito.notificationhelper"
+COMP="$PKG/.NotificationReceiver"
+ACTION="$PKG.SHOW"
+
+if [ "$#" -lt 2 ]; then
+    echo "Usage: notify <title> <message> [info|success|warning|error] [tag]" >&2
+    exit 2
+fi
+
+PM_BIN="$(command -v pm 2>/dev/null || echo /system/bin/pm)"
+AM_BIN="$(command -v am 2>/dev/null || echo /system/bin/am)"
+
+TITLE="$1"
+MESSAGE="$2"
+TYPE="${3:-info}"
+TAG="${4:-}"
+
+if ! "$PM_BIN" path "$PKG" >/dev/null 2>&1; then
+    echo "Passwall Helper APK is not installed: $PKG" >&2
+    exit 1
+fi
+
+if [ -n "$TAG" ]; then
+    "$AM_BIN" broadcast --user 0 -n "$COMP" -a "$ACTION" \
+        --es title "$TITLE" --es message "$MESSAGE" --es type "$TYPE" --es tag "$TAG" >/dev/null
+else
+    "$AM_BIN" broadcast --user 0 -n "$COMP" -a "$ACTION" \
+        --es title "$TITLE" --es message "$MESSAGE" --es type "$TYPE" >/dev/null
+fi
+
+exit $?

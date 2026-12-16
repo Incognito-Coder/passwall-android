@@ -192,6 +192,12 @@ func SubscriptionAutoUpdater() {
 		}
 		if updatedAny {
 			_ = RestartEngineIfActive()
+			notifyAsync("sub_autoupdate", 0,
+				"Subscriptions Synced",
+				"Scheduled subscription node refresh completed.",
+				"success",
+				"passwall-sub",
+			)
 		}
 	}
 }

@@ -816,6 +816,7 @@ func SanitizeXraySettings(x *XraySettings) {
 // PanelState holds all persisted daemon, routing, subscription, DNS, geo, and node state.
 type PanelState struct {
 	ServiceEnabled     *bool            `json:"service_enabled,omitempty"`
+	Notifications      *bool            `json:"notifications,omitempty"`
 	ProxyMode          string           `json:"proxy_mode"` // "rule", "global", "direct"
 	ActiveNode         string           `json:"active_node"`
 	SubURL             string           `json:"sub_url"`
@@ -841,6 +842,14 @@ func (s PanelState) IsServiceEnabled() bool {
 		return true
 	}
 	return *s.ServiceEnabled
+}
+
+// IsNotificationsEnabled reports whether native Android notifications via Passwall Helper are enabled (defaults to true).
+func (s PanelState) IsNotificationsEnabled() bool {
+	if s.Notifications == nil {
+		return true
+	}
+	return *s.Notifications
 }
 
 // BackupBundle represents a full JSON export of panel state and base Xray configuration.

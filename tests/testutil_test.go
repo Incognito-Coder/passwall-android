@@ -8,6 +8,7 @@ import (
 
 	"passwall-droid/internal/app"
 	"passwall-droid/internal/domain"
+	"passwall-droid/internal/sys"
 )
 
 func setupIsolatedTestEnv(t *testing.T) string {
@@ -27,6 +28,8 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	origLogFile := app.LogFile
 	origPidFile := app.PidFile
 	origPackages := app.PackagesFile
+	origSysPackages := sys.PackagesListPath
+	origInitEnviron := sys.InitEnvironPaths
 	origNetDev := app.ProcNetDevPath
 	origNetRoute := app.ProcNetRoutePath
 	origNetArp := app.ProcNetArpPath
@@ -51,6 +54,8 @@ func setupIsolatedTestEnv(t *testing.T) string {
 		app.PidFile = origPidFile
 		app.LogSink.SetPath(origLogFile)
 		app.PackagesFile = origPackages
+		sys.PackagesListPath = origSysPackages
+		sys.InitEnvironPaths = origInitEnviron
 		app.ProcNetDevPath = origNetDev
 		app.ProcNetRoutePath = origNetRoute
 		app.ProcNetArpPath = origNetArp
@@ -79,6 +84,8 @@ func setupIsolatedTestEnv(t *testing.T) string {
 	app.PidFile = filepath.Join(tmpDir, "passwall-droid.pid")
 	app.LogSink.SetPath(app.LogFile)
 	app.PackagesFile = filepath.Join(tmpDir, "packages.list")
+	sys.PackagesListPath = app.PackagesFile
+	sys.InitEnvironPaths = nil
 	app.ProcNetDevPath = filepath.Join(tmpDir, "proc_net_dev")
 	app.ProcNetRoutePath = filepath.Join(tmpDir, "proc_net_route")
 	app.ProcNetArpPath = filepath.Join(tmpDir, "proc_net_arp")

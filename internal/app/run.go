@@ -123,6 +123,10 @@ func RunCLIAction(action string, args []string) bool {
 		handleCLIGeoview(binName, args)
 		return true
 
+	case "notify":
+		handleCLINotify(binName, args)
+		return true
+
 	case "boot":
 		if pid, ok := isRunning(); ok {
 			fmt.Printf("Already running (PID %d)\n", pid)
@@ -135,6 +139,12 @@ func RunCLIAction(action string, args []string) bool {
 			log.SetOutput(LogSink)
 			log.Println("[passwall-droid] boot autostart skipped: module was stopped before reboot")
 			fmt.Println("Stopped (boot autostart skipped: module was stopped before reboot)")
+			_ = SendModuleNotification("boot_skipped", 0,
+				"Passwall Stopped on Boot",
+				"Autostart skipped because Passwall was stopped before reboot.",
+				"info",
+				"passwall-status",
+			)
 			return true
 		}
 		return false
@@ -151,10 +161,32 @@ func RunCLIAction(action string, args []string) bool {
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|geoview [list|view|lookup]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|geoview [list|view|lookup]|notify <title> <msg> [type]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true
+}
+
+func handleCLINotify(binName string, args []string) {
+	if len(args) < 4 || strings.TrimSpace(args[3]) == "" {
+		fmt.Printf("Usage: %s notify <title> <message> [info|success|warning|error] [tag]\n", binName)
+		os.Exit(1)
+	}
+	title := strings.TrimSpace(args[2])
+	msg := strings.TrimSpace(args[3])
+	level := "info"
+	if len(args) >= 5 && strings.TrimSpace(args[4]) != "" {
+		level = strings.TrimSpace(args[4])
+	}
+	tag := ""
+	if len(args) >= 6 {
+		tag = strings.TrimSpace(args[5])
+	}
+	if err := SendNotificationNow(title, msg, level, tag); err != nil {
+		fmt.Printf("Notify failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Notification sent.")
 }
 
 func handleCLIGeoSource(binName string, args []string) {
@@ -341,11 +373,18 @@ func Run(args []string) {
 	go WatchdogLoop()
 	go SubscriptionAutoUpdater()
 	go DelaySchedulerLoop()
+	go TetherNotifyLoop()
 
 	sigCh := sys.NotifySignals()
 	if st.Delay.StartDelay <= 0 || WaitStartupDelay(st.Delay.StartDelay, sigCh) {
 		if err := StartProxyEngine(); err != nil {
 			log.Printf("[passwall-droid] initial proxy start warning: %v (WebUI active at http://%s)", err, WebListenAddr)
+			notifyAsync("engine_error", 60*time.Second,
+				"Passwall Start Warning",
+				err.Error(),
+				"error",
+				"passwall-alert",
+			)
 		}
 	}
 

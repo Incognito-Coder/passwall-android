@@ -193,6 +193,85 @@ func DiscoverTetherClients(cfg TetherDiscoveryConfig) domain.TetherClientsSnapsh
 	return snap
 }
 
+func isPotentialTetherInterfaceName(name string) bool {
+	if isIgnoredTetherInterface(name) {
+		return false
+	}
+	return hasAnyPrefix(name, "ap", "swlan", "softap", "uap", "rndis", "usb", "ncm", "ecm", "eth", "wlan")
+}
+
+func sortTetherInterfaces(ifaceList []domain.TetherInterface) {
+	sort.Slice(ifaceList, func(i, j int) bool {
+		if ifaceList[i].Type != ifaceList[j].Type {
+			return ifaceList[i].Type < ifaceList[j].Type
+		}
+		return ifaceList[i].Name < ifaceList[j].Name
+	})
+}
+
+// DiscoverActiveTetherInterfaces inspects active Hotspot and USB tethering interfaces with minimal overhead.
+// When no candidate tethering interface exists in /sys/class/net or /proc/net/dev (and RunCommand is default),
+// it returns immediately without spawning external ip/iw subprocesses.
+func DiscoverActiveTetherInterfaces(cfg TetherDiscoveryConfig) []domain.TetherInterface {
+	c := cfg.withDefaults()
+	defaultRoutes := ReadDefaultRouteInterfaces(c.ProcNetRoutePath)
+	devIfs := readAllProcNetDev(c.ProcNetDevPath)
+	sysIfs := readSysClassNet(c.SysClassNetDir)
+
+	hasCandidate := cfg.RunCommand != nil
+	hasWlanCandidate := cfg.RunCommand != nil
+	checkCandidate := func(name string) {
+		if !isPotentialTetherInterfaceName(name) || defaultRoutes[name] {
+			return
+		}
+		hasCandidate = true
+		if strings.HasPrefix(name, "wlan") {
+			hasWlanCandidate = true
+		}
+	}
+	for name := range sysIfs {
+		checkCandidate(name)
+	}
+	for name := range devIfs {
+		checkCandidate(name)
+	}
+	if !hasCandidate {
+		return nil
+	}
+
+	inputs := TetherRawInputs{
+		Now:           c.Now(),
+		DefaultRoutes: defaultRoutes,
+		DevInterfaces: devIfs,
+		SysNetStates:  sysIfs,
+	}
+	if out, err := c.RunCommand(c.CmdTimeout, "ip", "-o", "link", "show"); err == nil {
+		inputs.IPLinkOut = out
+	}
+	if out, err := c.RunCommand(c.CmdTimeout, "ip", "-o", "-4", "addr", "show"); err == nil {
+		inputs.IPAddrOut = out
+	}
+	if hasWlanCandidate {
+		if out, err := c.RunCommand(c.CmdTimeout, "iw", "dev"); err == nil && strings.TrimSpace(out) != "" {
+			inputs.IWDevOut = out
+		}
+	}
+
+	parsed := parseTetherDiscoveryInputs(inputs, inputs.Now)
+	ifaces := resolveTetherInterfaces(inputs, parsed.apModes, parsed.linkUP, parsed.ipAddrs, nil, nil, nil)
+	ifaceList := make([]domain.TetherInterface, 0, len(ifaces))
+	for _, meta := range ifaces {
+		ifaceList = append(ifaceList, domain.TetherInterface{
+			Name: meta.Name,
+			Type: meta.Type,
+			IP:   meta.CIDR,
+			Up:   meta.Up,
+		})
+	}
+	sortTetherInterfaces(ifaceList)
+	return ifaceList
+}
+
 // FlushDisconnectedTetherClients deletes kernel neighbor entries and suppresses stale DHCP leases for non-active clients.
 func FlushDisconnectedTetherClients(cfg TetherDiscoveryConfig) domain.TetherFlushResult {
 	flushTetherMu.Lock()
@@ -602,12 +681,7 @@ func DiscoverTetherClientsFromRaw(in TetherRawInputs) domain.TetherClientsSnapsh
 			ClientCount: countsByIface[meta.Name],
 		})
 	}
-	sort.Slice(ifaceList, func(i, j int) bool {
-		if ifaceList[i].Type != ifaceList[j].Type {
-			return ifaceList[i].Type < ifaceList[j].Type
-		}
-		return ifaceList[i].Name < ifaceList[j].Name
-	})
+	sortTetherInterfaces(ifaceList)
 
 	return domain.TetherClientsSnapshot{
 		Interfaces:   ifaceList,

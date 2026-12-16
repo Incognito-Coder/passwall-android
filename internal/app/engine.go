@@ -738,10 +738,22 @@ func SuperviseXray(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 			SetXrayPID(0)
 			if !LoadState().Delay.IsStartDaemon() {
 				log.Printf("[passwall-droid] Open and close Daemon disabled; xray exited (%v)", err)
+				notifyAsync("xray_exit", 60*time.Second,
+					"Xray Core Stopped",
+					fmt.Sprintf("Xray exited (%v); auto-restart daemon disabled.", err),
+					"error",
+					"passwall-alert",
+				)
 				go StopProxyEngine()
 				return
 			}
 			log.Printf("[passwall-droid] xray exited (%v); restarting in 2s...", err)
+			notifyAsync("xray_restart", 60*time.Second,
+				"Xray Core Restarting",
+				fmt.Sprintf("Xray exited unexpectedly (%v); restarting.", err),
+				"warning",
+				"passwall-alert",
+			)
 			time.Sleep(2 * time.Second)
 		}
 	}
@@ -791,6 +803,12 @@ func StartProxyEngine() error {
 		modeName = "TPROXY (mangle)"
 	}
 	log.Printf("[passwall-droid] proxy engine active (%s)", modeName)
+	notifyAsync("engine_start", 0,
+		"Passwall Connected",
+		fmt.Sprintf("Node: %s · Mode: %s (%s)", activeNodeLabel(st), strings.ToUpper(st.ProxyMode), modeName),
+		"success",
+		"passwall-status",
+	)
 	return nil
 }
 
@@ -813,6 +831,12 @@ func StopProxyEngine() {
 	CleanupPolicyRouting()
 	engineActive = false
 	log.Println("[passwall-droid] proxy engine stopped")
+	notifyAsync("engine_stop", 0,
+		"Passwall Stopped",
+		"Transparent proxy engine and Netfilter rules stopped.",
+		"info",
+		"passwall-status",
+	)
 }
 
 // RestartProxyEngine stops the active proxy engine and starts it cleanly again.

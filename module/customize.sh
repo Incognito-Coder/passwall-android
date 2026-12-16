@@ -80,5 +80,26 @@ set_perm_recursive "$PERSIST_DIR" 0 0 0755 0644
 set_perm "$MODPATH/bin/passwall-droid" 0 0 0755
 set_perm "$MODPATH/bin/xray" 0 0 0755
 set_perm "$MODPATH/system/bin/passwall" 0 0 0755
+if [ -f "$MODPATH/system/bin/notify" ]; then
+  set_perm "$MODPATH/system/bin/notify" 0 0 0755
+fi
+if [ -f "$MODPATH/helper/install.sh" ]; then
+  set_perm "$MODPATH/helper/install.sh" 0 0 0755
+fi
+if [ -f "$MODPATH/helper/PasswallHelper.apk" ]; then
+  if [ "$BOOTMODE" = "true" ]; then
+    ui_print "- Installing Passwall Helper companion app..."
+    if HELPER_MSG="$(sh "$MODPATH/helper/install.sh" "$MODPATH" 2>&1)"; then
+      ui_print "- Passwall Helper installed (open it once to grant notifications on Android 13+)"
+    else
+      ui_print "! Helper APK install deferred to boot ($HELPER_MSG)"
+      ui_print "! Manual APK path: /data/adb/modules/passwall-android/helper/PasswallHelper.apk"
+    fi
+  else
+    ui_print "- Recovery mode detected: Passwall Helper APK will install automatically on boot"
+    ui_print "- Manual APK path: /data/adb/modules/passwall-android/helper/PasswallHelper.apk"
+  fi
+fi
 
+ui_print "- Helper CLI installed: /system/bin/notify"
 ui_print "- Web Control Panel: http://127.0.0.1:9090 (or http://<device-ip>:9090)"

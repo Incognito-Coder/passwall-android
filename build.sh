@@ -2,14 +2,16 @@
 set -euo pipefail
 
 # Allow passing version, versionCode, xray version, build target, and geo rules source via args or env:
-# Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE]
+# Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
 # BUILD_TARGET: all (default: universal + arm64-v8a + armeabi-v7a), universal, arm64-v8a, armeabi-v7a
 # GEO_SOURCE:   chocolate4u (default), fdeghy, loyalsoldier
+# BUILD_APK:    auto (default), true, false
 MOD_VERSION="${1:-${MOD_VERSION:-v1.2.9}}"
 MOD_VERSION_CODE="${2:-${MOD_VERSION_CODE:-}}"
 XRAY_VER="${3:-${XRAY_VER:-v26.11.9}}"
 BUILD_TARGET="${4:-${BUILD_TARGET:-all}}"
 GEO_SOURCE="${5:-${GEO_SOURCE:-chocolate4u}}"
+BUILD_APK="${6:-${BUILD_APK:-auto}}"
 
 if [ -z "${MOD_VERSION_CODE}" ]; then
   if [[ "${MOD_VERSION}" =~ ^v?([0-9]+)\.([0-9]+)(\.([0-9]+))? ]]; then
@@ -75,7 +77,7 @@ COMMON_DIR="dist/common"
 echo "Building Passwall Android version: ${MOD_VERSION} (versionCode: ${MOD_VERSION_CODE}, target: ${BUILD_TARGET}, geo: ${GEO_REPO}, author: Incognito-Coder)"
 
 rm -rf dist tmp_dl
-rm -f "passwall-android-${MOD_VERSION}-"*.zip "passwall-android-${MOD_VERSION}-"*.zip.sha256
+rm -f "passwall-android-${MOD_VERSION}-"*.zip "passwall-android-${MOD_VERSION}-"*.zip.sha256 "passwall-helper-${MOD_VERSION}.apk" "passwall-helper-${MOD_VERSION}.apk.sha256"
 mkdir -p "$COMMON_DIR/bin" "$COMMON_DIR/config" "${CACHE_DIR}/arm" "${CACHE_DIR}/arm64" "${GEO_CACHE_DIR}" .cache/downloads
 
 update_module_prop() {
@@ -148,6 +150,43 @@ if [ -f "module/module.prop" ]; then
   update_module_prop "module/module.prop"
 fi
 
+write_sha256() {
+  local target_file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${target_file}" > "${target_file}.sha256"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${target_file}" > "${target_file}.sha256"
+  fi
+}
+
+# 5. Build and bundle Passwall Helper companion APK when Android SDK is available
+APK_OUT_NAME="passwall-helper-${MOD_VERSION}.apk"
+ANDROID_SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$ANDROID_SDK_DIR" ] && [ -d "$HOME/Library/Android/sdk" ]; then
+  ANDROID_SDK_DIR="$HOME/Library/Android/sdk"
+elif [ -z "$ANDROID_SDK_DIR" ] && [ -d "/usr/local/lib/android/sdk" ]; then
+  ANDROID_SDK_DIR="/usr/local/lib/android/sdk"
+fi
+if [ "$BUILD_APK" != "false" ] && [ -x "android/gradlew" ] && [ -n "$ANDROID_SDK_DIR" ] && [ -d "$ANDROID_SDK_DIR" ]; then
+  echo "Building Passwall Helper companion APK..."
+  (cd android && ANDROID_HOME="$ANDROID_SDK_DIR" ANDROID_SDK_ROOT="$ANDROID_SDK_DIR" ./gradlew --no-daemon --console=plain assembleDebug)
+  BUILT_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+  if [ ! -f "$BUILT_APK" ]; then
+    echo "Expected companion APK at $BUILT_APK" >&2
+    exit 1
+  fi
+  mkdir -p "$COMMON_DIR/helper"
+  cp -f "$BUILT_APK" "$COMMON_DIR/helper/PasswallHelper.apk"
+  cp -f "$BUILT_APK" "${APK_OUT_NAME}"
+  write_sha256 "${APK_OUT_NAME}"
+  echo "Built ${APK_OUT_NAME} and bundled PasswallHelper.apk inside module."
+elif [ "$BUILD_APK" = "true" ]; then
+  echo "BUILD_APK=true requested, but Android SDK or android/gradlew was not found." >&2
+  exit 1
+else
+  echo "Skipping Passwall Helper APK build (BUILD_APK=${BUILD_APK}, ANDROID_SDK_DIR=${ANDROID_SDK_DIR:-unset})."
+fi
+
 package_target() {
   local target="$1"
   local stage_dir="dist/pkg-${target}"
@@ -166,11 +205,7 @@ package_target() {
   fi
 
   (cd "$stage_dir" && zip -r9 "../../${zip_name}" .)
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "${zip_name}" > "${zip_name}.sha256"
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "${zip_name}" > "${zip_name}.sha256"
-  fi
+  write_sha256 "${zip_name}"
   echo "Built ${zip_name} (Xray ${XRAY_VER}, version ${MOD_VERSION}, versionCode ${MOD_VERSION_CODE}) successfully."
 }
 
