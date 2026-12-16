@@ -68,9 +68,13 @@ public class NotificationReceiver extends BroadcastReceiver {
             manager.createNotificationChannel(channel);
         }
 
-        int icon = android.R.drawable.ic_dialog_info;
-        if ("error".equalsIgnoreCase(type) || "warning".equalsIgnoreCase(type)) {
-            icon = android.R.drawable.ic_dialog_alert;
+        int accentColor = 0xFF3B82F6;
+        if ("success".equalsIgnoreCase(type)) {
+            accentColor = 0xFF22C55E;
+        } else if ("warning".equalsIgnoreCase(type)) {
+            accentColor = 0xFFF59E0B;
+        } else if ("error".equalsIgnoreCase(type)) {
+            accentColor = 0xFFEF4444;
         }
 
         Intent launchIntent = new Intent(context, MainActivity.class);
@@ -91,7 +95,8 @@ public class NotificationReceiver extends BroadcastReceiver {
             : new Notification.Builder(context);
 
         builder
-            .setSmallIcon(icon)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(accentColor)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(new Notification.BigTextStyle().bigText(message))

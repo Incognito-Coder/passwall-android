@@ -34,9 +34,13 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeStaticAsset(w http.ResponseWriter, contentType, body string) {
+	writeStaticAssetBytes(w, contentType, []byte(body))
+}
+
+func writeStaticAssetBytes(w http.ResponseWriter, contentType string, body []byte) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(body))
+	_, _ = w.Write(body)
 }
 
 func findSubscriptionIndex(subs []SubProfile, id string) int {
@@ -98,6 +102,27 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
 		writeStaticAsset(w, "application/javascript; charset=utf-8", web.DashboardJS)
 	})
+	for _, asset := range []struct {
+		route       string
+		contentType string
+		data        []byte
+	}{
+		{"/manifest.webmanifest", "application/manifest+json; charset=utf-8", web.ManifestJSON},
+		{"/static/manifest.webmanifest", "application/manifest+json; charset=utf-8", web.ManifestJSON},
+		{"/favicon.ico", "image/x-icon", web.FaviconICO},
+		{"/static/favicon.ico", "image/x-icon", web.FaviconICO},
+		{"/static/favicon.svg", "image/svg+xml; charset=utf-8", []byte(web.FaviconSVG)},
+		{"/static/icon-192.png", "image/png", web.Icon192PNG},
+		{"/static/icon-512.png", "image/png", web.Icon512PNG},
+		{"/static/icon-maskable-512.png", "image/png", web.IconMaskable512PNG},
+		{"/apple-touch-icon.png", "image/png", web.AppleTouchIconPNG},
+		{"/static/apple-touch-icon.png", "image/png", web.AppleTouchIconPNG},
+	} {
+		a := asset
+		mux.HandleFunc(a.route, func(w http.ResponseWriter, r *http.Request) {
+			writeStaticAssetBytes(w, a.contentType, a.data)
+		})
+	}
 
 	mux.HandleFunc("/api/status", handleStatus)
 	mux.HandleFunc("/api/traffic", handleTraffic)

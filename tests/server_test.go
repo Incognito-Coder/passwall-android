@@ -762,6 +762,84 @@ func TestWebDashboardEmbeddedAndServed(t *testing.T) {
 			t.Errorf("GET %s body mismatch against embedded asset", tc.route)
 		}
 	}
+
+	// Verify PWA manifest, favicons, and mobile home-screen icons are embedded and served cleanly.
+	for _, binAsset := range []struct {
+		diskPath    string
+		route       string
+		embedded    []byte
+		contentType string
+	}{
+		{repoPath("web", "static", "manifest.webmanifest"), "/manifest.webmanifest", web.ManifestJSON, "application/manifest+json"},
+		{repoPath("web", "static", "favicon.ico"), "/favicon.ico", web.FaviconICO, "image/x-icon"},
+		{repoPath("web", "static", "favicon.svg"), "/static/favicon.svg", []byte(web.FaviconSVG), "image/svg+xml"},
+		{repoPath("web", "static", "icon-192.png"), "/static/icon-192.png", web.Icon192PNG, "image/png"},
+		{repoPath("web", "static", "icon-512.png"), "/static/icon-512.png", web.Icon512PNG, "image/png"},
+		{repoPath("web", "static", "icon-maskable-512.png"), "/static/icon-maskable-512.png", web.IconMaskable512PNG, "image/png"},
+		{repoPath("web", "static", "apple-touch-icon.png"), "/apple-touch-icon.png", web.AppleTouchIconPNG, "image/png"},
+	} {
+		diskBytes, err := os.ReadFile(binAsset.diskPath)
+		if err != nil {
+			t.Fatalf("failed reading %s: %v", binAsset.diskPath, err)
+		}
+		if !bytes.Equal(diskBytes, binAsset.embedded) {
+			t.Fatalf("embedded asset mismatch for %s", binAsset.diskPath)
+		}
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, binAsset.route, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", binAsset.route, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); !strings.Contains(ct, binAsset.contentType) {
+			t.Errorf("GET %s expected content-type %q, got %q", binAsset.route, binAsset.contentType, ct)
+		}
+		if !bytes.Equal(rr.Body.Bytes(), binAsset.embedded) {
+			t.Errorf("GET %s body mismatch", binAsset.route)
+		}
+	}
+
+	var manifestObj struct {
+		Name    string        `json:"name"`
+		Display string        `json:"display"`
+		Icons   []interface{} `json:"icons"`
+	}
+	if err := json.Unmarshal(web.ManifestJSON, &manifestObj); err != nil {
+		t.Fatalf("manifest.webmanifest JSON invalid: %v", err)
+	}
+	if manifestObj.Name != "Passwall Android" || manifestObj.Display != "standalone" || len(manifestObj.Icons) < 3 {
+		t.Fatalf("unexpected manifest metadata: %+v", manifestObj)
+	}
+
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`rel="manifest" href="/manifest.webmanifest"`,
+		`href="/static/favicon.svg"`,
+		`href="/favicon.ico"`,
+		`href="/static/apple-touch-icon.png"`,
+		`name="theme-color"`,
+	})
+
+	manifestXML, err := os.ReadFile(repoPath("android", "app", "src", "main", "AndroidManifest.xml"))
+	if err != nil {
+		t.Fatalf("read AndroidManifest.xml failed: %v", err)
+	}
+	assertContainsAll(t, "AndroidManifest.xml", string(manifestXML), []string{
+		`android:icon="@mipmap/ic_launcher"`,
+		`android:roundIcon="@mipmap/ic_launcher_round"`,
+	})
+	for _, resRel := range []string{
+		"drawable/ic_launcher_background.xml",
+		"drawable/ic_launcher_foreground.xml",
+		"drawable/ic_launcher_monochrome.xml",
+		"drawable/ic_notification.xml",
+		"mipmap-anydpi-v26/ic_launcher.xml",
+		"mipmap-anydpi-v26/ic_launcher_round.xml",
+		"mipmap-xxxhdpi/ic_launcher.png",
+		"mipmap-xxxhdpi/ic_launcher_round.png",
+	} {
+		if _, err := os.Stat(repoPath("android", "app", "src", "main", "res", resRel)); err != nil {
+			t.Errorf("missing Android icon resource %s: %v", resRel, err)
+		}
+	}
 }
 
 func TestDelaySettingsAPIValidationSchedulerAndUI(t *testing.T) {
