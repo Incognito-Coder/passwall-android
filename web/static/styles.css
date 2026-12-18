@@ -295,18 +295,19 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
   min-height: 20px;
+  max-width: 100%;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
-  padding: 0 7px;
+  padding: 3px 7px;
   border-radius: 6px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
+  text-align: center;
   vertical-align: middle;
 }
 
@@ -378,7 +379,7 @@ body {
   color: var(--text-secondary);
 }
 
-.icon-btn:hover {
+button.icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -536,7 +537,7 @@ button:disabled {
   white-space: nowrap;
 }
 
-.seg-track button:hover:not(:disabled) {
+.seg-track button:not(.btn-active):hover:not(:disabled) {
   background: transparent;
   color: var(--text-primary);
 }
@@ -704,11 +705,18 @@ textarea {
   margin-bottom: 2px;
 }
 
+.node-head b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .node-sub {
   font-size: 11px;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  white-space: normal;
   overflow-wrap: anywhere;
   word-break: normal;
 }
@@ -820,6 +828,7 @@ textarea {
   padding: 8px 2px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
+  cursor: pointer;
 }
 
 .app-row:last-child {
@@ -838,6 +847,10 @@ textarea {
   width: 20px;
   height: 20px;
   margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
   accent-color: #16a34a;
 }
 
@@ -1013,6 +1026,11 @@ pre {
   transform: translateX(18px);
 }
 
+.switch input:disabled + .slider {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .toggle-row {
   display: flex;
   justify-content: space-between;
@@ -1170,9 +1188,14 @@ pre {
 }
 
 .chk-inline input[type=checkbox] {
+  flex: 0 0 auto;
   width: 17px;
   height: 17px;
   margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
   accent-color: #16a34a;
 }
 
@@ -1186,6 +1209,8 @@ input[type=file] {
 .text-active-node {
   font-size: 12.5px;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .text-warn {
@@ -1226,6 +1251,10 @@ input[type=file] {
   margin-top: 6px;
 }
 
+.mt-8 {
+  margin-top: 8px;
+}
+
 .mt-10 {
   margin-top: 10px;
 }
@@ -1238,14 +1267,6 @@ code {
   border-radius: 4px;
   padding: 1px 4px;
   color: var(--text-primary);
-}
-
-.modal-footer button {
-  flex: 1;
-}
-
-#btnSaveEditNode {
-  flex: 2;
 }
 
 .client-summary-grid {

@@ -24,6 +24,16 @@ var connCheckedOnce = false;
 var currentEditTab = "visual";
 var editingBaseOutbound = null;
 
+function safeJSONParse(text) {
+  try { return JSON.parse(text); } catch (e) { return null; }
+}
+
+function parseErrMsg(text, fallback) {
+  var obj = safeJSONParse(text);
+  if (obj && obj.error) return String(obj.error);
+  return text || fallback || "Request failed";
+}
+
 function req(method, url, body, cb) {
   var xhr = new XMLHttpRequest();
   xhr.open(method, url, true);
@@ -34,10 +44,18 @@ function req(method, url, body, cb) {
   xhr.send(body ? JSON.stringify(body) : null);
 }
 
+var toastTimer = null;
 function showMsg(txt) {
   var el = document.getElementById("toast");
-  el.innerHTML = txt;
-  setTimeout(function () { if (el.innerHTML === txt) { el.innerHTML = ""; } }, 4500);
+  if (!el) return;
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  el.textContent = txt ? String(txt) : "";
+  if (txt) {
+    toastTimer = setTimeout(function () {
+      el.textContent = "";
+      toastTimer = null;
+    }, 4500);
+  }
 }
 
 function showTab(name) {
@@ -54,7 +72,7 @@ function showTab(name) {
     var nav = activeTabEl.parentNode;
     nav.scrollLeft = Math.max(0, activeTabEl.offsetLeft - (nav.clientWidth - activeTabEl.offsetWidth) / 2);
   }
-  if (name === "status") { refreshStatus(); }
+  if (name === "status" || name === "nodes") { refreshStatus(); }
   if (name === "clients") { loadClients(); }
   if (name === "dns") { loadDNS(); }
   if (name === "geo") { loadGeo(); }
@@ -82,7 +100,8 @@ function applyDNSUI(d) {
 function loadDNS() {
   req("GET", "/api/dns", null, function (code, text) {
     if (code !== 200) { return; }
-    var d = JSON.parse(text);
+    var d = safeJSONParse(text);
+    if (!d) { return; }
     applyDNSUI(d);
     dnsInitialized = true;
   });
@@ -203,7 +222,8 @@ function syncGeoSourceSelection() {
 function loadGeo() {
   req("GET", "/api/geo", null, function (code, text) {
     if (code !== 200) { return; }
-    var d = JSON.parse(text);
+    var d = safeJSONParse(text);
+    if (!d) { return; }
     document.getElementById("geoDomainStrategySel").value = d.domain_strategy || "IPIfNonMatch";
     document.getElementById("geoDomainMatcherSel").value = d.domain_matcher || "hybrid";
     document.getElementById("geoBypassIranChk").checked = (d.bypass_iran !== false);
@@ -233,7 +253,7 @@ function loadGeo() {
 
     var assetDir = (d.assets && d.assets.asset_dir) || "";
     document.getElementById("geoAssetMeta").innerHTML =
-      "Last updated: " + (d.last_geo_update || "Never") + (assetDir ? (" | Path: " + esc(assetDir)) : "");
+      "Last updated: " + esc(d.last_geo_update || "Never") + (assetDir ? (" | Path: " + esc(assetDir)) : "");
 
     var ipBox = document.getElementById("geoipStatus");
     if (ipBox) {
@@ -344,6 +364,11 @@ function updateGeoDatabases() {
       try { res = JSON.parse(text); } catch (e) { }
       showMsg("Geo databases updated (" + geoSourceLabel(res.installed_geo_source || srcVal) + ").");
       geoviewTagsData = null;
+      geoviewSelectedTag = "";
+      geoviewSelectedAttr = "";
+      geoviewBrowseData = null;
+      geoviewOffset = 0;
+      renderGeoviewEmptyEntries("Select a category on the left or run Lookup above.");
       loadGeo();
       refreshStatus();
     } else {
@@ -391,7 +416,12 @@ function checkConn() {
       if (ghEl) { ghEl.className = "conn-pill conn-err"; ghEl.innerHTML = "GitHub: Fail"; }
       return;
     }
-    var res = JSON.parse(text);
+    var res = safeJSONParse(text);
+    if (!res) {
+      if (gEl) { gEl.className = "conn-pill conn-err"; gEl.innerHTML = "Google: Fail"; }
+      if (ghEl) { ghEl.className = "conn-pill conn-err"; ghEl.innerHTML = "GitHub: Fail"; }
+      return;
+    }
     if (gEl) {
       if (res.google && res.google.reachable) {
         gEl.className = "conn-pill conn-ok";
@@ -418,10 +448,10 @@ function toggleLocalhostProxy(checked) {
   req("POST", "/api/localhost_proxy", { localhost_proxy: checked }, function (code, text) {
     if (code === 200) {
       showMsg("Localhost proxy " + (checked ? "enabled." : "disabled."));
-      refreshStatus();
     } else {
-      showMsg("Error setting localhost proxy: " + text);
+      showMsg("Error setting localhost proxy: " + parseErrMsg(text));
     }
+    refreshStatus();
   });
 }
 
@@ -449,7 +479,8 @@ function setAllowInsecureVless(val) {
 function refreshStatus() {
   req("GET", "/api/status", null, function (code, text) {
     if (code !== 200) { return; }
-    var d = JSON.parse(text);
+    var d = safeJSONParse(text);
+    if (!d) { return; }
     var b = document.getElementById("statusBadge");
     b.innerHTML = d.running ? "RUNNING" : "STOPPED";
     b.className = d.running ? "badge on" : "badge off";
@@ -459,13 +490,13 @@ function refreshStatus() {
 
     // Battery & Resource Metrics
     var batText = (typeof d.battery_pct === "number" && d.battery_pct >= 0) ? (d.battery_pct + "%") : "N/A";
-    var batStatus = d.battery_status ? (" (" + d.battery_status + ")") : "";
+    var batStatus = d.battery_status ? (" (" + esc(d.battery_status) + ")") : "";
     var elBat = document.getElementById("statBattery");
     if (elBat) elBat.innerHTML = "Battery: " + batText + batStatus;
     var elCardBat = document.getElementById("statCardBattery");
     if (elCardBat) elCardBat.innerHTML = batText;
     var elCardBatSt = document.getElementById("statCardBatteryStatus");
-    if (elCardBatSt) elCardBatSt.innerHTML = "Status: " + (d.battery_status || "Standard");
+    if (elCardBatSt) elCardBatSt.innerHTML = "Status: " + esc(d.battery_status || "Standard");
 
     var modCPU = (typeof d.module_cpu === "number") ? (d.module_cpu.toFixed(1) + "%") : "--";
     var modRAM = d.module_ram_str || "--";
@@ -541,6 +572,7 @@ function refreshStatus() {
       connCheckedOnce = true;
       checkConn();
     } else if (!d.running) {
+      connCheckedOnce = false;
       var gEl = document.getElementById("connGoogle");
       var ghEl = document.getElementById("connGithub");
       if (gEl) { gEl.className = "conn-pill"; gEl.innerHTML = "Google: Stopped"; }
@@ -740,6 +772,10 @@ function saveSub(fetchNow) {
   var hrs = parseInt(document.getElementById("subAutoSel").value, 10) || 0;
   var insecure = document.getElementById("subInsecureChk").checked;
   if (fetchNow) { showMsg("Fetching subscription over direct WAN..."); }
+  var btnFetch = document.getElementById("btnSaveSubFetch");
+  var btnSave = document.getElementById("btnSaveSubOnly");
+  if (btnFetch) btnFetch.disabled = true;
+  if (btnSave) btnSave.disabled = true;
   var payload = {
     action: editId ? "edit" : "add",
     id: editId,
@@ -752,24 +788,24 @@ function saveSub(fetchNow) {
     fetch_now: !!fetchNow
   };
   req("POST", "/api/sub", payload, function (code, text) {
+    if (btnFetch) btnFetch.disabled = false;
+    if (btnSave) btnSave.disabled = false;
     if (code === 200) {
-      var res = JSON.parse(text);
-      showMsg(fetchNow ? ("Imported " + res.imported + " subscription nodes.") : (editId ? "Subscription updated." : "Subscription added."));
+      var res = safeJSONParse(text) || {};
+      showMsg(fetchNow ? ("Imported " + (res.imported || 0) + " subscription nodes.") : (editId ? "Subscription updated." : "Subscription added."));
       resetSubForm();
       refreshStatus();
     } else {
-      var err = {};
-      try { err = JSON.parse(text); } catch (e) { }
+      var err = safeJSONParse(text) || {};
       if (err.id && document.getElementById("subEditId")) {
         document.getElementById("subEditId").value = err.id;
         var tEl = document.getElementById("subFormTitle");
         if (tEl) tEl.innerHTML = "Edit Subscription";
-        var bF = document.getElementById("btnSaveSubFetch");
-        if (bF) bF.innerHTML = "Save &amp; Fetch";
+        if (btnFetch) btnFetch.innerHTML = "Save &amp; Fetch";
         var bC = document.getElementById("btnCancelSubEdit");
         if (bC) bC.className = "btn-sm";
       }
-      showMsg("Sub error: " + (err.error || text));
+      showMsg("Sub error: " + (err.error || text || ("HTTP " + code)));
       refreshStatus();
     }
   });
@@ -779,32 +815,31 @@ function fetchSub(id) {
   showMsg("Updating subscription over direct WAN...");
   req("POST", "/api/sub", { action: "fetch", id: id }, function (code, text) {
     if (code === 200) {
-      var res = JSON.parse(text);
-      showMsg("Updated subscription (" + res.imported + " nodes). Active node preserved.");
+      var res = safeJSONParse(text) || {};
+      showMsg("Updated subscription (" + (res.imported || 0) + " nodes). Active node preserved.");
       refreshStatus();
     } else {
-      var err = {};
-      try { err = JSON.parse(text); } catch (e) { }
-      showMsg("Sub update error: " + (err.error || text));
+      showMsg("Sub update error: " + parseErrMsg(text, "HTTP " + code));
     }
   });
 }
 
 function updateAllSubs() {
+  var btn = document.getElementById("btnUpdateAllSubs");
+  if (btn) btn.disabled = true;
   showMsg("Updating all enabled subscriptions over direct WAN...");
   req("POST", "/api/sub", { action: "fetch", id: "" }, function (code, text) {
+    if (btn) btn.disabled = false;
     if (code === 200) {
-      var res = JSON.parse(text);
-      var msg = "Updated all subscriptions (" + res.imported + " nodes).";
+      var res = safeJSONParse(text) || {};
+      var msg = "Updated all subscriptions (" + (res.imported || 0) + " nodes).";
       if (res.warnings && res.warnings.length) {
         msg += " Warnings: " + res.warnings.join("; ");
       }
       showMsg(msg);
       refreshStatus();
     } else {
-      var err = {};
-      try { err = JSON.parse(text); } catch (e) { }
-      showMsg("Sub update error: " + (err.error || text));
+      showMsg("Sub update error: " + parseErrMsg(text, "HTTP " + code));
     }
   });
 }
@@ -836,16 +871,24 @@ function deleteSub(id) {
 
 function pingOne(id) {
   showMsg("Testing node latency...");
-  req("POST", "/api/ping", { id: id, select_fastest: false }, function () {
-    showMsg("Latency test complete.");
+  req("POST", "/api/ping", { id: id, select_fastest: false }, function (code, text) {
+    if (code === 200) {
+      showMsg("Latency test complete.");
+    } else {
+      showMsg("Ping failed: " + parseErrMsg(text, "HTTP " + code));
+    }
     refreshStatus();
   });
 }
 
 function pingAll(selectFastest) {
   showMsg(selectFastest ? "Testing all & selecting fastest..." : "Testing all nodes...");
-  req("POST", "/api/ping", { id: "", select_fastest: selectFastest }, function () {
-    showMsg(selectFastest ? "Switched to fastest reachable node." : "All node latencies updated.");
+  req("POST", "/api/ping", { id: "", select_fastest: selectFastest }, function (code, text) {
+    if (code === 200) {
+      showMsg(selectFastest ? "Switched to fastest reachable node." : "All node latencies updated.");
+    } else {
+      showMsg("Ping failed: " + parseErrMsg(text, "HTTP " + code));
+    }
     refreshStatus();
   });
 }
@@ -869,13 +912,22 @@ function importURI() {
 }
 
 function nodeAct(action, id) {
-  req("POST", "/api/nodes", { action: action, id: id }, function () { refreshStatus(); });
+  req("POST", "/api/nodes", { action: action, id: id }, function (code, text) {
+    if (code !== 200) {
+      showMsg("Node action failed: " + parseErrMsg(text, "HTTP " + code));
+    }
+    refreshStatus();
+  });
 }
 
 function loadApps() {
   req("GET", "/api/apps", null, function (code, text) {
-    if (code !== 200) { return; }
-    var d = JSON.parse(text);
+    var box = document.getElementById("appList");
+    var d = (code === 200) ? safeJSONParse(text) : null;
+    if (!d) {
+      if (box) box.innerHTML = '<div class="meta text-danger">Failed to load installed apps.</div>';
+      return;
+    }
     cachedApps = d.apps || [];
     document.getElementById("appModeSel").value = d.app_filter_mode || "bypass";
     selectedUIDMap = {};
@@ -893,8 +945,8 @@ function renderApps() {
     var a = cachedApps[i];
     if (q && a.package.toLowerCase().indexOf(q) === -1) { continue; }
     var chk = selectedUIDMap[a.uid] ? " checked" : "";
-    html += '<div class="app-row"><div><b>' + esc(a.package) + '</b> <span class="node-sub">(UID ' + a.uid + ')</span></div>' +
-      '<input type="checkbox"' + chk + ' onchange="toggleUID(' + a.uid + ', this.checked)"></div>';
+    html += '<label class="app-row"><div><b>' + esc(a.package) + '</b> <span class="node-sub">(UID ' + a.uid + ')</span></div>' +
+      '<input type="checkbox"' + chk + ' onchange="toggleUID(' + a.uid + ', this.checked)"></label>';
   }
   box.innerHTML = html || '<div class="meta">No matching apps found.</div>';
 }
@@ -911,14 +963,16 @@ function saveApps() {
   }
   var mode = document.getElementById("appModeSel").value;
   showMsg("Applying per-app iptables UID rules...");
-  req("POST", "/api/apps", { app_filter_mode: mode, selected_uids: uids }, function (code) {
+  req("POST", "/api/apps", { app_filter_mode: mode, selected_uids: uids }, function (code, text) {
     if (code === 200) { showMsg("App split tunneling updated (" + uids.length + " apps)."); }
+    else { showMsg("App rules error: " + parseErrMsg(text, "HTTP " + code)); }
   });
 }
 
 function loadConfig() {
   req("GET", "/api/config", null, function (code, text) {
     if (code === 200) { document.getElementById("cfgEditor").value = text; }
+    else { showMsg("Failed to load config.json: " + parseErrMsg(text, "HTTP " + code)); }
   });
 }
 
@@ -961,9 +1015,11 @@ function viewBackupJSON() {
       if (box) {
         box.value = text;
         box.select();
-        try { document.execCommand("copy"); } catch (e) { }
       }
-      showMsg("Backup JSON loaded (ready to copy or restore).");
+      copyTextSafe(text, "Backup JSON loaded and copied.");
+      if (!(navigator.clipboard && navigator.clipboard.writeText)) {
+        showMsg("Backup JSON loaded (ready to copy or restore).");
+      }
     } else {
       showMsg("Backup error: " + text);
     }
@@ -989,6 +1045,12 @@ function sendRestorePayload(rawText) {
         try { res = JSON.parse(xhr.responseText); } catch (e) { }
         subInitialized = false;
         dnsInitialized = false;
+        settingsInitialized = false;
+        geoviewTagsData = null;
+        geoviewSelectedTag = "";
+        geoviewSelectedAttr = "";
+        geoviewBrowseData = null;
+        geoviewOffset = 0;
         var fi = document.getElementById("restoreFileInput");
         if (fi) { fi.value = ""; }
         showMsg("Backup restored (" + (res.nodes || 0) + " nodes).");
@@ -1029,22 +1091,26 @@ function restoreBackup() {
 var lastRenderedLogText = null;
 function loadLogs() {
   req("GET", "/api/logs", null, function (code, text) {
-    if (code === 200) {
-      var badge = document.getElementById("logLineBadge");
-      if (badge) {
-        if (!text || text === "No logs yet.") {
-          badge.innerHTML = "0 lines";
-        } else {
-          var trimmed = text.replace(/\n+$/, "");
-          var count = trimmed ? trimmed.split("\n").length : 0;
-          badge.innerHTML = count + " line" + (count === 1 ? "" : "s");
-        }
+    var box = document.getElementById("logBox");
+    var badge = document.getElementById("logLineBadge");
+    if (code !== 200) {
+      if (lastRenderedLogText === null && box) {
+        box.textContent = "Failed to load logs (" + (code || "network error") + ").";
       }
-      if (text === lastRenderedLogText) return;
-      lastRenderedLogText = text;
-      var box = document.getElementById("logBox");
-      if (box) box.textContent = text;
+      return;
     }
+    if (text === lastRenderedLogText) return;
+    lastRenderedLogText = text;
+    if (badge) {
+      if (!text || text === "No logs yet.") {
+        badge.textContent = "0 lines";
+      } else {
+        var trimmed = text.replace(/\n+$/, "");
+        var count = trimmed ? trimmed.split("\n").length : 0;
+        badge.textContent = count + " line" + (count === 1 ? "" : "s");
+      }
+    }
+    if (box) box.textContent = text;
   });
 }
 
@@ -1121,8 +1187,8 @@ function onEditProtocolChange() {
   document.getElementById("editAuthWgRow").className = isWg ? "" : "hidden";
   document.getElementById("editPasswordLbl").innerHTML = isHy ? "Auth Password / Secret" : "Password";
 
-  document.getElementById("editSecTransport").className = (isHy || isWg) ? "section-box hidden" : "section-box";
-  document.getElementById("editSecSecurity").className = isWg ? "section-box hidden" : "section-box";
+  document.getElementById("editSecTransport").className = (isHy || isWg) ? "section-box mb-8 hidden" : "section-box mb-8";
+  document.getElementById("editSecSecurity").className = isWg ? "section-box mb-8 hidden" : "section-box mb-8";
   document.getElementById("editSecTypeRow").className = (isHy || isWg) ? "hidden" : "";
   if (isHy) {
     document.getElementById("editNodeSecurity").value = "tls";
@@ -1248,6 +1314,12 @@ function populateEditModalFromNode(node, isNew) {
   var host = "";
   var path = "/";
   var tcpHdr = "none";
+  setSelectOrAdd("editNodeXhttpMode", "", "");
+  document.getElementById("editNodeGrpcService").value = "";
+  document.getElementById("editNodeGrpcAuthority").value = "";
+  document.getElementById("editNodeGrpcMulti").checked = false;
+  setSelectOrAdd("editNodeKcpHeader", "none", "none");
+  document.getElementById("editNodeKcpSeed").value = "";
   if (netType === "tcp") {
     if (ss.tcpSettings && ss.tcpSettings.header && ss.tcpSettings.header.type === "http") {
       tcpHdr = "http";
@@ -1533,7 +1605,7 @@ function setEditTab(tab) {
   showEditModalErr("");
   if (currentEditTab === "visual" && tab === "json") {
     syncVisualToRawJSON();
-  } else if (currentEditTab === "json" && tab === "visual") {
+  } else if (currentEditTab === "json" && tab !== "json") {
     try {
       var parsedOb = JSON.parse(document.getElementById("editNodeRawJSON").value);
       var tmpNode = {
@@ -1579,7 +1651,11 @@ function loadEditURIIntoForm() {
   showEditModalErr("");
   req("POST", "/api/nodes", { action: "parse_uri", uri: uri }, function (code, text) {
     if (code === 200) {
-      var res = JSON.parse(text);
+      var res = safeJSONParse(text);
+      if (!res || !res.node) {
+        showEditModalErr("Invalid response from server");
+        return;
+      }
       var parsed = res.node;
       var curId = document.getElementById("editNodeId").value;
       var isNew = (document.getElementById("editNodeIsNew").value === "1");
@@ -1695,6 +1771,7 @@ function openCreateNode() {
   var m = document.getElementById("nodeEditModal");
   m.className = "modal-bg";
   m.style.display = "flex";
+  document.body.style.overflow = "hidden";
 }
 
 function openEditNode(id) {
@@ -1709,12 +1786,15 @@ function openEditNode(id) {
   var m = document.getElementById("nodeEditModal");
   m.className = "modal-bg";
   m.style.display = "flex";
+  document.body.style.overflow = "hidden";
 }
 
 function closeEditNode() {
   var m = document.getElementById("nodeEditModal");
+  if (!m) return;
   m.className = "modal-bg hidden";
   m.style.display = "none";
+  document.body.style.overflow = "";
 }
 
 function saveEditNode() {
@@ -1785,10 +1865,12 @@ function duplicateEditNode() {
 }
 
 function resetTrafficCounters() {
-  req("POST", "/api/traffic", { action: "reset" }, function (code) {
+  req("POST", "/api/traffic", { action: "reset" }, function (code, text) {
     if (code === 200) {
       showMsg("Traffic session counters reset.");
       refreshStatus();
+    } else {
+      showMsg("Traffic reset failed: " + parseErrMsg(text, "HTTP " + code));
     }
   });
 }
@@ -1840,12 +1922,17 @@ function loadClients() {
   if (flushingClients) { return; }
   var seq = ++clientsReqSeq;
   req("GET", "/api/clients", null, function (code, text) {
-    if (seq !== clientsReqSeq || flushingClients || code !== 200) { return; }
-    try {
-      cachedClientsData = JSON.parse(text);
-    } catch (e) {
+    if (seq !== clientsReqSeq || flushingClients) { return; }
+    if (code !== 200) {
+      if (!cachedClientsData) {
+        var box = document.getElementById("clientsList");
+        if (box) box.innerHTML = '<div class="notice-bar">Failed to scan tethered clients (HTTP ' + code + ').</div>';
+      }
       return;
     }
+    var parsed = safeJSONParse(text);
+    if (!parsed) { return; }
+    cachedClientsData = parsed;
     renderClients();
   });
 }
@@ -1990,13 +2077,31 @@ function renderClients() {
   box.innerHTML = html;
 }
 window.addEventListener("keydown", function (e) {
-  if (e.key === "Escape") { closeEditNode(); }
+  if (e.key === "Escape") {
+    var m = document.getElementById("nodeEditModal");
+    if (m && m.style.display !== "none" && m.className.indexOf("hidden") === -1) {
+      closeEditNode();
+    }
+  }
 });
 
+(function () {
+  var modalMouseDownTarget = null;
+  var m = document.getElementById("nodeEditModal");
+  if (!m) return;
+  m.addEventListener("mousedown", function (e) { modalMouseDownTarget = e.target; });
+  m.addEventListener("click", function (e) {
+    if (e.target === m && modalMouseDownTarget === m) { closeEditNode(); }
+    modalMouseDownTarget = null;
+  });
+})();
+
 function applyThemeUI() {
+  var isLight = document.documentElement.getAttribute("data-theme") === "light";
+  var tm = document.querySelector('meta[name="theme-color"]');
+  if (tm) tm.setAttribute("content", isLight ? "#f2f3f5" : "#0b0c0e");
   var btn = document.getElementById("themeToggleBtn");
   if (!btn) return;
-  var isLight = document.documentElement.getAttribute("data-theme") === "light";
   if (isLight) {
     btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
     btn.title = "Switch to Dark Theme";
@@ -2228,9 +2333,8 @@ function saveNotifySettings(enabled) {
       showMsg("Android notifications " + (enabled ? "enabled." : "disabled."));
       refreshStatus();
     } else {
-      var err = {};
-      try { err = JSON.parse(text); } catch (e) { }
-      showMsg("Notification settings error: " + (err.error || text));
+      showMsg("Notification settings error: " + parseErrMsg(text, "HTTP " + code));
+      loadNotifySettings(true);
     }
   });
 }
@@ -2284,8 +2388,8 @@ function saveForwardingSettings() {
 }
 
 function saveXraySettings() {
-  var rawBuf = document.getElementById("xrayBufferSizeInput") ? document.getElementById("xrayBufferSizeInput").value : "0";
-  var bufSize = parseInt(rawBuf, 10);
+  var rawBuf = document.getElementById("xrayBufferSizeInput") ? document.getElementById("xrayBufferSizeInput").value.trim() : "0";
+  var bufSize = /^\d+$/.test(rawBuf) ? parseInt(rawBuf, 10) : NaN;
   if (isNaN(bufSize) || bufSize < 0 || bufSize > 65536) {
     showMsg("Buffer Size must be between 0 and 65536 KiB.");
     return;
@@ -2325,8 +2429,8 @@ function saveXraySettings() {
 }
 
 function saveDelaySettings() {
-  var rawDelay = document.getElementById("delayStartInput") ? document.getElementById("delayStartInput").value : "0";
-  var startDelay = parseInt(rawDelay, 10);
+  var rawDelay = document.getElementById("delayStartInput") ? document.getElementById("delayStartInput").value.trim() : "0";
+  var startDelay = /^\d+$/.test(rawDelay) ? parseInt(rawDelay, 10) : NaN;
   if (isNaN(startDelay) || startDelay < 0 || startDelay > 86400) {
     showMsg("Delay Start must be between 0 and 86400 seconds.");
     return;
@@ -2397,7 +2501,12 @@ function loadGeoviewTags(resetEntryHint) {
       if (listEl) listEl.innerHTML = "<div class=\"meta text-danger\" style=\"padding:10px\">Failed loading tags</div>";
       return;
     }
-    var data = JSON.parse(text);
+    var data = safeJSONParse(text);
+    if (!data) {
+      if (badgeEl) badgeEl.innerHTML = "Error";
+      if (listEl) listEl.innerHTML = "<div class=\"meta text-danger\" style=\"padding:10px\">Invalid server response</div>";
+      return;
+    }
     geoviewTagsData = data;
     if (!data.exists) {
       if (badgeEl) badgeEl.innerHTML = "Missing file";
@@ -2467,8 +2576,11 @@ function selectGeoviewTagFromRow(el) {
 }
 
 function selectGeoviewTag(tag, attr, fileOverride) {
-  if (fileOverride && fileOverride !== geoviewFile) {
+  var switchedFile = !!(fileOverride && fileOverride !== geoviewFile);
+  if (switchedFile) {
     geoviewFile = (fileOverride === "geoip") ? "geoip" : "geosite";
+    geoviewTagsData = null;
+    geoviewBrowseData = null;
     var gsBtn = document.getElementById("geoviewFile-geosite");
     var giBtn = document.getElementById("geoviewFile-geoip");
     if (gsBtn) gsBtn.className = (geoviewFile === "geosite") ? "btn-active" : "";
@@ -2480,7 +2592,7 @@ function selectGeoviewTag(tag, attr, fileOverride) {
   geoviewOffset = 0;
   var entrySearchEl = document.getElementById("geoviewEntrySearch");
   if (entrySearchEl) entrySearchEl.value = "";
-  renderGeoviewTags();
+  if (!switchedFile) renderGeoviewTags();
   loadGeoviewEntries(0);
 }
 
@@ -2524,7 +2636,12 @@ function loadGeoviewEntries(offset) {
       renderGeoviewEmptyEntries("Error: " + (err.error || text));
       return;
     }
-    geoviewBrowseData = JSON.parse(text);
+    var parsed = safeJSONParse(text);
+    if (!parsed) {
+      renderGeoviewEmptyEntries("Error: Invalid JSON response");
+      return;
+    }
+    geoviewBrowseData = parsed;
     renderGeoviewEntries();
   });
 }
@@ -2553,7 +2670,7 @@ function renderGeoviewEntries() {
 
   if (lblEl) {
     lblEl.innerHTML = esc(d.rule_tag) + " <span class=\"text-muted\" style=\"font-weight:500\">(" + d.filtered + (d.filtered !== d.total ? " / " + d.total : "") + ")</span>" +
-      (d.inverse_match ? " <span class=\"badge-warn\">inverse</span>" : "");
+      (d.inverse_match ? " <span class=\"badge-ver badge-warn\">inverse</span>" : "");
   }
   if (addEl) addEl.className = "row";
 
@@ -2640,7 +2757,12 @@ function runGeoviewLookup() {
       resEl.innerHTML = esc(err.error || text);
       return;
     }
-    var data = JSON.parse(text);
+    var data = safeJSONParse(text);
+    if (!data) {
+      resEl.className = "notice-bar mb-10";
+      resEl.innerHTML = "Invalid server response.";
+      return;
+    }
     renderGeoviewLookupResults(data);
   });
 }
@@ -2724,12 +2846,12 @@ function addGeoviewRule(target, ruleText) {
     var line = lines[i].trim();
     if (!line) continue;
     if (line.toLowerCase() === lower) {
-      showMsg("\"" + esc(rule) + "\" is already in " + labelMap[target] + " list.");
+      showMsg("\"" + rule + "\" is already in " + labelMap[target] + " list.");
       return;
     }
     cleaned.push(line);
   }
   cleaned.push(rule);
   box.value = cleaned.join("\n");
-  showMsg("Added \"" + esc(rule) + "\" to " + labelMap[target] + " (" + (isIPRule ? "IPs" : "Domains") + "). Tap Save & Apply Geo Rules to apply.");
+  showMsg("Added \"" + rule + "\" to " + labelMap[target] + " (" + (isIPRule ? "IPs" : "Domains") + "). Tap Save & Apply Geo Rules to apply.");
 }

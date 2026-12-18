@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1249,5 +1250,65 @@ func TestForwardingAndXraySettingsAPIAndRuntime(t *testing.T) {
 		`id="xrayFragLengthsInput"`,
 		`id="xrayFragDelaysInput"`,
 		`id="btnSaveXraySettings"`,
+	})
+}
+
+func TestWebUIHTMLCSSJSIntegrity(t *testing.T) {
+	// Verify every HTML element ID is unique and every static JS getElementById matches an HTML element.
+	idRe := regexp.MustCompile(`\bid=["']([^"']+)["']`)
+	idMatches := idRe.FindAllStringSubmatch(web.DashboardHTML, -1)
+	htmlIDs := make(map[string]int, len(idMatches))
+	for _, m := range idMatches {
+		htmlIDs[m[1]]++
+		if htmlIDs[m[1]] > 1 {
+			t.Errorf("duplicate HTML element id=%q in web.DashboardHTML", m[1])
+		}
+	}
+
+	jsIDRe := regexp.MustCompile(`getElementById\(["']([^"']+)["']\)`)
+	for _, m := range jsIDRe.FindAllStringSubmatch(web.DashboardJS, -1) {
+		if htmlIDs[m[1]] == 0 {
+			t.Errorf("web.DashboardJS calls getElementById(%q), but id does not exist in web.DashboardHTML", m[1])
+		}
+	}
+
+	// Verify balanced braces and no duplicate footer rule in CSS.
+	if strings.Count(web.DashboardCSS, "{") != strings.Count(web.DashboardCSS, "}") {
+		t.Errorf("unbalanced CSS braces: open=%d close=%d",
+			strings.Count(web.DashboardCSS, "{"), strings.Count(web.DashboardCSS, "}"))
+	}
+	if count := strings.Count(web.DashboardCSS, ".modal-footer button"); count != 1 {
+		t.Errorf("expected exactly 1 .modal-footer button rule in CSS, got %d", count)
+	}
+
+	assertContainsAll(t, "web.DashboardHTML", web.DashboardHTML, []string{
+		`<html lang="en">`,
+		`id="xrayExcludedDomainsBox" class="textarea-md"`,
+		`id="clientSearch" type="text"`,
+		`oninput="renderClients()"`,
+		`oninput="renderApps()"`,
+	})
+	if strings.Contains(web.DashboardHTML, `onclick="if(event.target===this)closeEditNode()"`) {
+		t.Errorf("nodeEditModal should use mousedown+click guard in app.js instead of inline onclick backdrop check")
+	}
+
+	compactedCSS := compactCSSForTest(web.DashboardCSS)
+	assertContainsAll(t, "web.DashboardCSS", compactedCSS, []string{
+		`.mt-8{margin-top:8px;}`,
+		`.seg-track button:not(.btn-active):hover:not(:disabled)`,
+		`button.icon-btn:hover:not(:disabled)`,
+		`.switch input:disabled + .slider{opacity:0.48;cursor:not-allowed;}`,
+		`.chk-inline input[type=checkbox]{flex:0 0 auto;`,
+	})
+
+	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
+		`function safeJSONParse(`,
+		`el.textContent = txt ? String(txt) : ""`,
+		`currentEditTab === "json" && tab !== "json"`,
+		`connCheckedOnce = false;`,
+		`settingsInitialized = false;`,
+		`badge-ver badge-warn`,
+		`modalMouseDownTarget`,
+		`meta[name="theme-color"]`,
 	})
 }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
   <meta charset="utf-8">
@@ -14,7 +14,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
-  <script>(function () { try { if (localStorage.getItem("pw_theme") === "light") { document.documentElement.setAttribute("data-theme", "light"); } } catch (e) { } })();</script>
+  <script>(function () { try { if (localStorage.getItem("pw_theme") === "light") { document.documentElement.setAttribute("data-theme", "light"); var tm = document.querySelector('meta[name="theme-color"]'); if (tm) tm.setAttribute("content", "#f2f3f5"); } } catch (e) { } })();</script>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 
@@ -278,7 +278,7 @@
           <button id="clientFilter-usb" type="button" onclick="setClientFilter('usb')">USB</button>
         </div>
         <input id="clientSearch" type="text" placeholder="Filter hostname, IP, MAC, or interface..."
-          onkeyup="renderClients()">
+          oninput="renderClients()">
       </div>
 
       <div id="clientsList">Scanning tethered clients...</div>
@@ -589,7 +589,7 @@
         </div>
         <div>
           <input id="appSearch" type="text" placeholder="Filter package name (e.g. ir.bank, telegram)..."
-            onkeyup="renderApps()">
+            oninput="renderApps()">
         </div>
       </div>
       <div class="app-list" id="appList">Loading installed apps...</div>
@@ -853,7 +853,7 @@
 
         <div id="xrayExcludedDomainsWrap" class="hidden mt-6">
           <div class="field-lbl">Excluded Domains (one per line)</div>
-          <textarea id="xrayExcludedDomainsBox" rows="3" placeholder="example.org&#10;geosite:cn"></textarea>
+          <textarea id="xrayExcludedDomainsBox" class="textarea-md" rows="3" placeholder="example.org&#10;geosite:cn"></textarea>
         </div>
 
         <label class="toggle-row">
@@ -942,7 +942,7 @@
 
   </div>
 
-  <div id="nodeEditModal" class="modal-bg hidden" style="display:none" onclick="if(event.target===this)closeEditNode()">
+  <div id="nodeEditModal" class="modal-bg hidden" style="display:none">
     <div class="modal-card">
       <div class="header mb-10">
         <div id="editModalTitle" class="title">Edit Proxy Node</div>
