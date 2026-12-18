@@ -326,6 +326,34 @@ func TestApiLogsDownload(t *testing.T) {
 	if rr.Body.String() != logContent {
 		t.Errorf("downloaded logs mismatch: got %q, want %q", rr.Body.String(), logContent)
 	}
+
+	// Verify GET /api/logs returns full log without 120-line truncation.
+	var longBuf strings.Builder
+	for i := 1; i <= 250; i++ {
+		fmt.Fprintf(&longBuf, "2026-12-18 09:00:%02d [info] runtime-log-entry-%03d\n", i%60, i)
+	}
+	fullLog := longBuf.String()
+	if err := os.WriteFile(app.LogFile, []byte(fullLog), 0644); err != nil {
+		t.Fatalf("failed to write long mock log: %v", err)
+	}
+	rrFull := httptest.NewRecorder()
+	mux.ServeHTTP(rrFull, httptest.NewRequest(http.MethodGet, "/api/logs", nil))
+	if rrFull.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for GET /api/logs, got %d", rrFull.Code)
+	}
+	if rrFull.Body.String() != fullLog {
+		t.Errorf("expected GET /api/logs to return full %d bytes, got %d bytes", len(fullLog), rrFull.Body.Len())
+	}
+	assertContainsAll(t, "GET /api/logs", rrFull.Body.String(), []string{
+		"runtime-log-entry-001",
+		"runtime-log-entry-125",
+		"runtime-log-entry-250",
+	})
+
+	compactedCSS := compactCSSForTest(web.DashboardCSS)
+	if !strings.Contains(compactedCSS, "pre{") || !strings.Contains(compactedCSS, "max-height:none") {
+		t.Errorf("expected pre style to allow full height (max-height:none) in web.DashboardCSS")
+	}
 }
 
 func TestApiStatusResourceMetricsAndBattery(t *testing.T) {

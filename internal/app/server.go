@@ -1614,8 +1614,8 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 		return
 	}
+	data, err := os.ReadFile(LogFile)
 	if dl := r.URL.Query().Get("download"); dl == "1" || dl == "true" {
-		data, err := os.ReadFile(LogFile)
 		if err != nil {
 			data = []byte("No logs recorded yet.\n")
 		}
@@ -1625,17 +1625,13 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
-	data, err := os.ReadFile(LogFile)
-	if err != nil {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
 		_, _ = w.Write([]byte("No logs yet."))
 		return
 	}
-	lines := strings.Split(string(data), "\n")
-	if len(lines) > 120 {
-		lines = lines[len(lines)-120:]
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(strings.Join(lines, "\n")))
+	_, _ = w.Write(data)
 }
 
 // StartWebDashboard binds WebListenAddr and serves BuildWebMux in a background goroutine.

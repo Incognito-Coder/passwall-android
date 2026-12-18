@@ -850,9 +850,11 @@ pre {
   font-size: 11px;
   color: var(--text-secondary);
   overflow-x: auto;
-  max-height: 360px;
+  max-height: none;
+  min-height: 220px;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   line-height: 1.5;
 }
 

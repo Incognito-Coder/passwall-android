@@ -1026,17 +1026,30 @@ function restoreBackup() {
   showMsg("Choose a backup .json file or paste backup JSON first.");
 }
 
+var lastRenderedLogText = null;
 function loadLogs() {
   req("GET", "/api/logs", null, function (code, text) {
     if (code === 200) {
+      var badge = document.getElementById("logLineBadge");
+      if (badge) {
+        if (!text || text === "No logs yet.") {
+          badge.innerHTML = "0 lines";
+        } else {
+          var trimmed = text.replace(/\n+$/, "");
+          var count = trimmed ? trimmed.split("\n").length : 0;
+          badge.innerHTML = count + " line" + (count === 1 ? "" : "s");
+        }
+      }
+      if (text === lastRenderedLogText) return;
+      lastRenderedLogText = text;
       var box = document.getElementById("logBox");
-      box.innerHTML = esc(text);
-      box.scrollTop = box.scrollHeight;
+      if (box) box.textContent = text;
     }
   });
 }
 
 function clearLogs() {
+  lastRenderedLogText = null;
   req("DELETE", "/api/logs", null, function () { loadLogs(); });
 }
 
