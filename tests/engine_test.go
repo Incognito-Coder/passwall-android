@@ -707,9 +707,12 @@ func TestVlessSecurityBypassHelpersAndRuntimeBridge(t *testing.T) {
 			break
 		}
 	}
-	pVnext := proxyOb["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})
-	if pVnext["address"] != "127.0.0.1" || int(pVnext["port"].(float64)) != bridgePort {
-		t.Errorf("expected proxy outbound rewritten to 127.0.0.1:%d, got %+v", bridgePort, pVnext)
+	pSettings := proxyOb["settings"].(map[string]interface{})
+	if _, hasVnext := pSettings["vnext"]; hasVnext {
+		t.Errorf("expected flat proxy settings without vnext, got: %+v", pSettings)
+	}
+	if pSettings["address"] != "127.0.0.1" || int(pSettings["port"].(float64)) != bridgePort {
+		t.Errorf("expected proxy outbound rewritten to 127.0.0.1:%d, got %+v", bridgePort, pSettings)
 	}
 	if pWS := proxyOb["streamSettings"].(map[string]interface{})["wsSettings"].(map[string]interface{}); pWS["host"] != "vpn.myserver.org" {
 		t.Errorf("expected wsSettings.host preserved as vpn.myserver.org, got %v", pWS["host"])
@@ -720,9 +723,9 @@ func TestVlessSecurityBypassHelpersAndRuntimeBridge(t *testing.T) {
 	}
 
 	stSaved := app.LoadState()
-	origVnext := stSaved.Nodes[0].Outbound["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})
-	if origVnext["address"] != "vpn.myserver.org" {
-		t.Errorf("saved node outbound was mutated! got %v", origVnext["address"])
+	origSettings := stSaved.Nodes[0].Outbound["settings"].(map[string]interface{})
+	if origSettings["address"] != "vpn.myserver.org" {
+		t.Errorf("saved node outbound was mutated! got %v", origSettings["address"])
 	}
 
 	encNode, err := protocol.ParseShareURI("vless://b831381d-6324-4d53-ad4f-8cda48b30811@vpn.myserver.org:80?encryption=mlkem768x25519plus.native.1rtt.abc&security=none#EncVless", "manual")

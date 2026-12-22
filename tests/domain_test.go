@@ -80,12 +80,16 @@ func TestDefaultBaseConfigJSONValid(t *testing.T) {
 	if !ok {
 		t.Fatalf("outbounds not found in default config")
 	}
-	var directOb map[string]interface{}
+	var directOb, proxyOb, blockOb map[string]interface{}
 	for _, ob := range outbounds {
 		m := ob.(map[string]interface{})
-		if m["tag"] == "direct" {
+		switch m["tag"] {
+		case "direct":
 			directOb = m
-			break
+		case "proxy":
+			proxyOb = m
+		case "block":
+			blockOb = m
 		}
 	}
 	if directOb == nil {
@@ -95,6 +99,22 @@ func TestDefaultBaseConfigJSONValid(t *testing.T) {
 		if _, exists := settings["domainStrategy"]; exists {
 			t.Errorf("DefaultBaseConfigJSON has deprecated freedom.domainStrategy in settings")
 		}
+	}
+	if proxyOb == nil {
+		t.Fatalf("proxy outbound not found")
+	}
+	if pSettings, ok := proxyOb["settings"].(map[string]interface{}); !ok {
+		t.Fatalf("proxy outbound settings missing")
+	} else {
+		if _, hasVnext := pSettings["vnext"]; hasVnext {
+			t.Errorf("DefaultBaseConfigJSON proxy outbound must use flat settings without vnext")
+		}
+		if pSettings["address"] == "" || pSettings["id"] == "" || pSettings["encryption"] != "none" {
+			t.Errorf("DefaultBaseConfigJSON proxy flat settings missing expected fields: %v", pSettings)
+		}
+	}
+	if blockOb == nil || blockOb["protocol"] != "freedom" {
+		t.Errorf("DefaultBaseConfigJSON block outbound should use freedom firewall instead of deprecated blackhole, got: %v", blockOb)
 	}
 }
 

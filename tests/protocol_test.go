@@ -77,12 +77,11 @@ func TestParseShareURITrojan(t *testing.T) {
 	if !ok {
 		t.Fatalf("settings not found")
 	}
-	servers, ok := settings["servers"].([]interface{})
-	if !ok || len(servers) == 0 {
-		t.Fatalf("servers empty")
+	if _, hasServers := settings["servers"]; hasServers {
+		t.Errorf("expected flat trojan settings without legacy servers array, got: %v", settings)
 	}
-	if srv := servers[0].(map[string]interface{}); srv["password"] != "mypassword" {
-		t.Errorf("expected password mypassword, got %v", srv["password"])
+	if settings["address"] != "trojan.example.com" || settings["port"] != 443 || settings["password"] != "mypassword" {
+		t.Errorf("unexpected flat trojan settings: %v", settings)
 	}
 }
 
@@ -116,9 +115,12 @@ func TestParseShareURIShadowsocks(t *testing.T) {
 		if node.Protocol != "shadowsocks" || node.Address != "ss.example.com" || node.Port != 8388 || node.Name != "ShadowsocksNode" {
 			t.Errorf("unexpected parsed ss node: %+v", node)
 		}
-		srv := node.Outbound["settings"].(map[string]interface{})["servers"].([]interface{})[0].(map[string]interface{})
-		if srv["method"] != "aes-256-gcm" || srv["password"] != "secretpassword" {
-			t.Errorf("unexpected ss creds: %v", srv)
+		settings := node.Outbound["settings"].(map[string]interface{})
+		if _, hasServers := settings["servers"]; hasServers {
+			t.Errorf("expected flat shadowsocks settings without legacy servers array, got: %v", settings)
+		}
+		if settings["method"] != "aes-256-gcm" || settings["password"] != "secretpassword" {
+			t.Errorf("unexpected flat ss creds: %v", settings)
 		}
 	})
 
@@ -199,4 +201,57 @@ func TestParseShareURIHysteria(t *testing.T) {
 			t.Errorf("expected legacyauth, got %v", hySet["auth"])
 		}
 	})
+}
+
+func TestNormalizeLegacyOutboundFormatsAndFlatRoundTrip(t *testing.T) {
+	legacyConfig := `{
+		"remarks": "LegacyVLESS",
+		"protocol": "vless",
+		"settings": {
+			"vnext": [{
+				"address": "legacy.example.com",
+				"port": 443,
+				"users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "flow": "xtls-rprx-vision"}]
+			}]
+		},
+		"streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "legacy.example.com"}}
+	}`
+	nodes, err := protocol.ParseXrayJSONNodes(legacyConfig, "manual")
+	if err != nil {
+		t.Fatalf("ParseXrayJSONNodes failed: %v", err)
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(nodes))
+	}
+	s := nodes[0].Outbound["settings"].(map[string]interface{})
+	if _, hasVnext := s["vnext"]; hasVnext {
+		t.Errorf("expected vnext removed after ParseXrayJSONNodes, got %v", s)
+	}
+	if s["address"] != "legacy.example.com" || s["id"] != "b831381d-6324-4d53-ad4f-8cda48b30811" || s["encryption"] != "none" || s["flow"] != "xtls-rprx-vision" {
+		t.Errorf("unexpected normalized flat VLESS settings: %v", s)
+	}
+
+	// Share URI export + re-parse round-trip for flat VLESS, VMess, Trojan, Shadowsocks
+	uris := []string{
+		"vless://b831381d-6324-4d53-ad4f-8cda48b30811@vless.example.com:443?type=ws&security=tls&sni=vless.example.com&path=%2Fws#VL",
+		"trojan://pw123@trojan.example.com:8443?type=tcp&security=tls&sni=trojan.example.com#TJ",
+		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:sspass")) + "@ss.example.com:8388#SS",
+	}
+	for _, rawURI := range uris {
+		n, err := protocol.ParseShareURI(rawURI, "manual")
+		if err != nil {
+			t.Fatalf("ParseShareURI(%s) failed: %v", rawURI, err)
+		}
+		exported := protocol.BuildShareURI(n)
+		if exported == "" {
+			t.Fatalf("BuildShareURI returned empty for %s", rawURI)
+		}
+		n2, err := protocol.ParseShareURI(exported, "manual")
+		if err != nil {
+			t.Fatalf("re-parse BuildShareURI(%s) failed: %v", exported, err)
+		}
+		if n2.Protocol != n.Protocol || n2.Address != n.Address || n2.Port != n.Port {
+			t.Errorf("round-trip mismatch for %s: got %+v vs %+v", rawURI, n2, n)
+		}
+	}
 }

@@ -585,144 +585,266 @@ func resolveNodeEditPort(proto string, reqPort, curPort int) (int, error) {
 	return 0, fmt.Errorf("port must be between 1 and 65535")
 }
 
+// copyMapFieldsIfEmpty copies keys from src into dst when missing or empty in dst.
+func copyMapFieldsIfEmpty(dst, src map[string]interface{}, keys ...string) {
+	if dst == nil || src == nil {
+		return
+	}
+	for _, k := range keys {
+		cur, exists := dst[k]
+		empty := !exists || cur == nil
+		switch v := cur.(type) {
+		case string:
+			empty = strings.TrimSpace(v) == ""
+		case int:
+			empty = v == 0
+		case float64:
+			empty = v == 0
+		}
+		if empty {
+			if val, has := src[k]; has && val != nil {
+				dst[k] = val
+			}
+		}
+	}
+}
+
+// NormalizeOutboundForXray converts legacy nested "vnext"/"servers" outbound settings
+// into Xray-core's flat settings format in place.
+func NormalizeOutboundForXray(ob map[string]interface{}) {
+	if ob == nil {
+		return
+	}
+	rawProto, _ := ob["protocol"].(string)
+	proto := strings.ToLower(strings.TrimSpace(rawProto))
+	settings, ok := ob["settings"].(map[string]interface{})
+	if ok && settings != nil {
+		switch proto {
+		case "vless", "vmess":
+			if vnext, has := settings["vnext"].([]interface{}); has && len(vnext) > 0 {
+				if vObj, ok := vnext[0].(map[string]interface{}); ok && vObj != nil {
+					copyMapFieldsIfEmpty(settings, vObj, "address", "port")
+					if users, ok := vObj["users"].([]interface{}); ok && len(users) > 0 {
+						if uObj, ok := users[0].(map[string]interface{}); ok && uObj != nil {
+							if proto == "vless" {
+								copyMapFieldsIfEmpty(settings, uObj, "id", "encryption", "flow", "level", "email", "seed", "testpre", "testseed", "reverse")
+							} else {
+								copyMapFieldsIfEmpty(settings, uObj, "id", "security", "experiments", "level", "email")
+							}
+						}
+					}
+				}
+			}
+			delete(settings, "vnext")
+			if proto == "vless" {
+				if enc, _ := settings["encryption"].(string); strings.TrimSpace(enc) == "" {
+					settings["encryption"] = "none"
+				}
+			}
+		case "trojan", "shadowsocks", "socks", "http":
+			if servers, has := settings["servers"].([]interface{}); has && len(servers) > 0 {
+				if sObj, ok := servers[0].(map[string]interface{}); ok && sObj != nil {
+					copyMapFieldsIfEmpty(settings, sObj, "address", "port", "level", "email")
+					switch proto {
+					case "trojan":
+						copyMapFieldsIfEmpty(settings, sObj, "password")
+					case "shadowsocks":
+						copyMapFieldsIfEmpty(settings, sObj, "method", "password")
+					case "socks", "http":
+						copyMapFieldsIfEmpty(settings, sObj, "user", "pass")
+						if users, ok := sObj["users"].([]interface{}); ok && len(users) > 0 {
+							if uObj, ok := users[0].(map[string]interface{}); ok && uObj != nil {
+								copyMapFieldsIfEmpty(settings, uObj, "user", "pass", "level", "email")
+							}
+						}
+					}
+				}
+			}
+			delete(settings, "servers")
+		}
+	}
+}
+
 func deleteMapKeys(m map[string]interface{}, keys ...string) {
 	for _, k := range keys {
 		delete(m, k)
 	}
 }
 
-func ensureFirstVnextUserMaps(settings map[string]interface{}) (vObj, uObj map[string]interface{}) {
-	if vnext, ok := settings["vnext"].([]interface{}); ok && len(vnext) > 0 {
-		vObj, _ = vnext[0].(map[string]interface{})
-	}
-	if vObj == nil {
-		vObj = map[string]interface{}{}
-	}
-	if users, ok := vObj["users"].([]interface{}); ok && len(users) > 0 {
-		uObj, _ = users[0].(map[string]interface{})
-	}
-	if uObj == nil {
-		uObj = map[string]interface{}{}
-	}
-	return vObj, uObj
-}
-
-func ensureFirstServerMap(settings map[string]interface{}) map[string]interface{} {
-	var sObj map[string]interface{}
-	if servers, ok := settings["servers"].([]interface{}); ok && len(servers) > 0 {
-		sObj, _ = servers[0].(map[string]interface{})
-	}
-	if sObj == nil {
-		sObj = map[string]interface{}{}
-	}
-	return sObj
-}
-
 func applyVlessEditSettings(settings map[string]interface{}, addr string, port int, req domain.NodeEditRequest) error {
-	deleteMapKeys(settings, "servers", "address", "port", "id", "encryption", "flow", "version")
-	vObj, uObj := ensureFirstVnextUserMaps(settings)
+	_, _, prevUser := firstVnextUser(settings)
+	curID, _ := settings["id"].(string)
+	if curID == "" && prevUser != nil {
+		curID, _ = prevUser["id"].(string)
+	}
+	curEnc, _ := settings["encryption"].(string)
+	if curEnc == "" && prevUser != nil {
+		curEnc, _ = prevUser["encryption"].(string)
+	}
+	curFlow, _ := settings["flow"].(string)
+	if curFlow == "" && prevUser != nil {
+		curFlow, _ = prevUser["flow"].(string)
+	}
+	if prevUser != nil {
+		copyMapFieldsIfEmpty(settings, prevUser, "level", "email", "seed", "testpre", "testseed", "reverse")
+	}
+
+	deleteMapKeys(settings, "vnext", "servers", "version", "password", "method", "alterId", "security", "experiments",
+		"peers", "secretKey", "noKernelTun", "mtu", "reserved", "remoteDNS")
+
 	uuidVal := strings.TrimSpace(req.UUID)
 	if uuidVal == "" {
-		uuidVal, _ = uObj["id"].(string)
+		uuidVal = strings.TrimSpace(curID)
 	}
 	if uuidVal == "" {
 		return fmt.Errorf("VLESS UUID is required")
 	}
-	uObj["id"] = uuidVal
+
 	enc := strings.TrimSpace(req.Encryption)
+	if enc == "" && !req.FullEdit {
+		enc = strings.TrimSpace(curEnc)
+	}
 	if enc == "" {
 		enc = "none"
 	}
-	uObj["encryption"] = enc
-	if flow := strings.TrimSpace(req.Flow); flow != "" {
-		uObj["flow"] = flow
-	} else {
-		delete(uObj, "flow")
+
+	flow := strings.TrimSpace(req.Flow)
+	if flow == "" && !req.FullEdit {
+		flow = strings.TrimSpace(curFlow)
 	}
-	vObj["address"] = addr
-	vObj["port"] = port
-	vObj["users"] = []interface{}{uObj}
-	settings["vnext"] = []interface{}{vObj}
+
+	settings["address"] = addr
+	settings["port"] = port
+	settings["id"] = uuidVal
+	settings["encryption"] = enc
+	if flow != "" {
+		settings["flow"] = flow
+	} else {
+		delete(settings, "flow")
+	}
 	return nil
 }
 
 func applyVmessEditSettings(settings map[string]interface{}, addr string, port int, req domain.NodeEditRequest) error {
-	deleteMapKeys(settings, "servers", "address", "port", "version")
-	vObj, uObj := ensureFirstVnextUserMaps(settings)
+	_, _, prevUser := firstVnextUser(settings)
+	curID, _ := settings["id"].(string)
+	if curID == "" && prevUser != nil {
+		curID, _ = prevUser["id"].(string)
+	}
+	curSec, _ := settings["security"].(string)
+	if curSec == "" && prevUser != nil {
+		curSec, _ = prevUser["security"].(string)
+	}
+	if prevUser != nil {
+		copyMapFieldsIfEmpty(settings, prevUser, "level", "email", "experiments")
+	}
+
+	deleteMapKeys(settings, "vnext", "servers", "version", "encryption", "flow", "password", "method", "alterId",
+		"seed", "testpre", "testseed", "reverse", "peers", "secretKey", "noKernelTun", "mtu", "reserved", "remoteDNS")
+
 	uuidVal := strings.TrimSpace(req.UUID)
 	if uuidVal == "" {
-		uuidVal, _ = uObj["id"].(string)
+		uuidVal = strings.TrimSpace(curID)
 	}
 	if uuidVal == "" {
 		return fmt.Errorf("VMess UUID is required")
 	}
-	uObj["id"] = uuidVal
-	aid := req.AlterID
-	if aid < 0 {
-		aid = 0
-	}
-	uObj["alterId"] = aid
+
 	vmSec := strings.TrimSpace(req.VmessSecurity)
+	if vmSec == "" && !req.FullEdit {
+		vmSec = strings.TrimSpace(curSec)
+	}
 	if vmSec == "" {
 		vmSec = "auto"
 	}
-	uObj["security"] = vmSec
-	vObj["address"] = addr
-	vObj["port"] = port
-	vObj["users"] = []interface{}{uObj}
-	settings["vnext"] = []interface{}{vObj}
+
+	settings["address"] = addr
+	settings["port"] = port
+	settings["id"] = uuidVal
+	settings["security"] = vmSec
+	if req.AlterID > 0 {
+		settings["alterId"] = req.AlterID
+	}
 	return nil
 }
 
 func applyTrojanEditSettings(settings map[string]interface{}, addr string, port int, req domain.NodeEditRequest) error {
-	deleteMapKeys(settings, "vnext", "address", "port", "version")
-	sObj := ensureFirstServerMap(settings)
+	_, _, prevSrv := firstServerEntry(settings)
 	pw := req.Password
 	if pw == "" {
-		pw, _ = sObj["password"].(string)
+		pw, _ = settings["password"].(string)
+	}
+	if pw == "" && prevSrv != nil {
+		pw, _ = prevSrv["password"].(string)
 	}
 	if pw == "" {
 		return fmt.Errorf("Trojan password is required")
 	}
-	delete(sObj, "method")
-	sObj["address"] = addr
-	sObj["port"] = port
-	sObj["password"] = pw
-	settings["servers"] = []interface{}{sObj}
+	if prevSrv != nil {
+		copyMapFieldsIfEmpty(settings, prevSrv, "level", "email")
+	}
+
+	deleteMapKeys(settings, "vnext", "servers", "version", "id", "encryption", "flow", "method", "alterId", "security",
+		"experiments", "seed", "multiplex", "reverse", "testpre", "testseed",
+		"peers", "secretKey", "noKernelTun", "mtu", "reserved", "remoteDNS")
+
+	settings["address"] = addr
+	settings["port"] = port
+	settings["password"] = pw
 	return nil
 }
 
 func applyShadowsocksEditSettings(settings map[string]interface{}, addr string, port int, req domain.NodeEditRequest) error {
-	deleteMapKeys(settings, "vnext", "address", "port", "version")
-	sObj := ensureFirstServerMap(settings)
+	_, _, prevSrv := firstServerEntry(settings)
 	method := strings.TrimSpace(req.SSMethod)
 	if method == "" {
-		method, _ = sObj["method"].(string)
+		method, _ = settings["method"].(string)
+	}
+	if method == "" && prevSrv != nil {
+		method, _ = prevSrv["method"].(string)
 	}
 	if method == "" {
 		method = "aes-256-gcm"
 	}
+
 	pw := req.Password
 	if pw == "" && req.SSMethod == "" {
-		pw, _ = sObj["password"].(string)
+		pw, _ = settings["password"].(string)
+		if pw == "" && prevSrv != nil {
+			pw, _ = prevSrv["password"].(string)
+		}
 	}
-	sObj["address"] = addr
-	sObj["port"] = port
-	sObj["method"] = method
-	sObj["password"] = pw
-	settings["servers"] = []interface{}{sObj}
+	if prevSrv != nil {
+		copyMapFieldsIfEmpty(settings, prevSrv, "level", "email")
+	}
+
+	deleteMapKeys(settings, "vnext", "servers", "version", "id", "encryption", "flow", "alterId", "security",
+		"experiments", "seed", "multiplex", "reverse", "testpre", "testseed",
+		"peers", "secretKey", "noKernelTun", "mtu", "reserved", "remoteDNS")
+
+	settings["address"] = addr
+	settings["port"] = port
+	settings["method"] = method
+	settings["password"] = pw
 	return nil
 }
 
 func applyHysteria2EditSettings(settings map[string]interface{}, addr string, port int) {
-	deleteMapKeys(settings, "vnext", "servers", "peers", "secretKey", "noKernelTun", "mtu", "reserved")
+	deleteMapKeys(settings, "vnext", "servers", "peers", "secretKey", "noKernelTun", "mtu", "reserved", "remoteDNS",
+		"id", "encryption", "flow", "password", "method", "alterId", "security", "experiments",
+		"seed", "multiplex", "reverse", "testpre", "testseed", "level", "email")
 	settings["version"] = 2
 	settings["address"] = addr
 	settings["port"] = port
 }
 
 func applyWireGuardEditSettings(settings map[string]interface{}, addr string, port int, req domain.NodeEditRequest) error {
-	deleteMapKeys(settings, "vnext", "servers", "version", "port")
+	if _, isStr := settings["address"].(string); isStr {
+		delete(settings, "address")
+	}
+	deleteMapKeys(settings, "vnext", "servers", "version", "port",
+		"id", "encryption", "flow", "password", "method", "alterId", "security", "experiments",
+		"seed", "multiplex", "reverse", "testpre", "testseed", "level", "email")
 
 	var p0 map[string]interface{}
 	if peers, ok := settings["peers"].([]interface{}); ok && len(peers) > 0 {
@@ -1125,14 +1247,48 @@ func BuildShareURI(node domain.NodeProfile) string {
 
 func resolveNodeEndpointFromVnext(node domain.NodeProfile, settings map[string]interface{}) (string, int, map[string]interface{}) {
 	if addr, port, uObj := firstVnextUser(settings); addr != "" || port > 0 || uObj != nil {
+		if addr == "" {
+			addr = node.Address
+		}
+		if port <= 0 {
+			port = node.Port
+		}
 		return addr, port, uObj
+	}
+	if settings != nil {
+		addr, _ := settings["address"].(string)
+		port := domain.JSONIntValue(settings["port"])
+		if addr == "" {
+			addr = node.Address
+		}
+		if port <= 0 {
+			port = node.Port
+		}
+		return addr, port, settings
 	}
 	return node.Address, node.Port, nil
 }
 
 func resolveNodeEndpointFromServers(node domain.NodeProfile, settings map[string]interface{}) (string, int, map[string]interface{}) {
 	if addr, port, sObj := firstServerEntry(settings); addr != "" || port > 0 || sObj != nil {
+		if addr == "" {
+			addr = node.Address
+		}
+		if port <= 0 {
+			port = node.Port
+		}
 		return addr, port, sObj
+	}
+	if settings != nil {
+		addr, _ := settings["address"].(string)
+		port := domain.JSONIntValue(settings["port"])
+		if addr == "" {
+			addr = node.Address
+		}
+		if port <= 0 {
+			port = node.Port
+		}
+		return addr, port, settings
 	}
 	return node.Address, node.Port, nil
 }

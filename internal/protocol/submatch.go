@@ -14,8 +14,11 @@ func NodeCredentialFingerprint(n domain.NodeProfile) string {
 	}
 	switch NormalizeNodeProtocol(n.Protocol) {
 	case "vless", "vmess":
-		if _, _, uObj := firstVnextUser(settings); uObj != nil {
-			id, _ := uObj["id"].(string)
+		id, _ := settings["id"].(string)
+		if _, _, uObj := firstVnextUser(settings); uObj != nil && id == "" {
+			id, _ = uObj["id"].(string)
+		}
+		if id != "" {
 			netType := ""
 			if ss != nil {
 				netType, _ = ss["network"].(string)
@@ -23,9 +26,17 @@ func NodeCredentialFingerprint(n domain.NodeProfile) string {
 			return id + "|" + netType
 		}
 	case "trojan", "shadowsocks":
+		pw, _ := settings["password"].(string)
+		method, _ := settings["method"].(string)
 		if _, _, sObj := firstServerEntry(settings); sObj != nil {
-			pw, _ := sObj["password"].(string)
-			method, _ := sObj["method"].(string)
+			if pw == "" {
+				pw, _ = sObj["password"].(string)
+			}
+			if method == "" {
+				method, _ = sObj["method"].(string)
+			}
+		}
+		if pw != "" || method != "" {
 			return method + "|" + pw
 		}
 	case "hysteria2":

@@ -78,7 +78,7 @@ jobs:
               | jq -r '.[0].tag_name // empty')
           fi
           if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
-            TAG="v26.11.9"
+            TAG="v26.12.22"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Resolved Xray-core tag: $TAG"

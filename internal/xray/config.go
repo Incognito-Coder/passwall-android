@@ -59,6 +59,7 @@ func BuildRuntimeConfig(rawBase []byte, st domain.PanelState, tproxySupported bo
 	}
 
 	injectActiveProxyOutbound(cfg, st)
+	normalizeAllOutboundsForXray(cfg)
 	ensureOutboundMarksAndStrategies(cfg, directQueryStrategy)
 	applyXrayGlobalPolicyAndLog(cfg, st.Xray)
 	usedInboundPorts := configureInbounds(cfg, tproxySupported, st.Xray)
@@ -147,6 +148,27 @@ func injectActiveProxyOutbound(cfg map[string]interface{}, st domain.PanelState)
 			cfg["outbounds"] = []interface{}{outCopy}
 		}
 		return
+	}
+}
+
+func normalizeAllOutboundsForXray(cfg map[string]interface{}) {
+	outbounds, ok := cfg["outbounds"].([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range outbounds {
+		if ob, ok := item.(map[string]interface{}); ok {
+			protocol.NormalizeOutboundForXray(ob)
+			if ss, ok := ob["streamSettings"].(map[string]interface{}); ok {
+				if tlsSet, ok := ss["tlsSettings"].(map[string]interface{}); ok {
+					if pin, _ := tlsSet["pinnedPeerCertSha256"].(string); strings.TrimSpace(pin) == "" {
+						if legacyPin, _ := tlsSet["pinnedPeerCertificateSha256"].(string); strings.TrimSpace(legacyPin) != "" {
+							tlsSet["pinnedPeerCertSha256"] = strings.TrimSpace(legacyPin)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

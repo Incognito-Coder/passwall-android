@@ -106,18 +106,10 @@ const DefaultBaseConfigJSON = `{
       "tag": "proxy",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "YOUR_SERVER_DOMAIN_OR_IP",
-            "port": 443,
-            "users": [
-              {
-                "id": "YOUR-UUID-HERE",
-                "encryption": "none"
-              }
-            ]
-          }
-        ]
+        "address": "YOUR_SERVER_DOMAIN_OR_IP",
+        "port": 443,
+        "id": "YOUR-UUID-HERE",
+        "encryption": "none"
       },
       "streamSettings": {
         "network": "xhttp",
@@ -140,7 +132,15 @@ const DefaultBaseConfigJSON = `{
     },
     {
       "tag": "block",
-      "protocol": "blackhole"
+      "protocol": "freedom",
+      "settings": {
+        "firewall": [
+          {
+            "action": "block",
+            "logLevel": "none"
+          }
+        ]
+      }
     },
     {
       "tag": "dns-out",

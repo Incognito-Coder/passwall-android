@@ -55,4 +55,54 @@ func TestBuildRuntimeConfigStandalone(t *testing.T) {
 	if !foundBridge {
 		t.Errorf("expected vless-plain-bridge-0 inbound when AllowInsecureVless=true")
 	}
+
+	// Verify legacy vnext/servers outbounds stored in state or base config are normalized to flat settings.
+	legacyState := domain.PanelState{
+		ProxyMode:  "rule",
+		ActiveNode: "legacy-ss",
+		DNS:        st.DNS,
+		Nodes: []domain.NodeProfile{
+			{
+				ID:       "legacy-ss",
+				Name:     "LegacySS",
+				Protocol: "shadowsocks",
+				Address:  "ss.legacy.org",
+				Port:     8388,
+				Outbound: map[string]interface{}{
+					"tag":      "proxy",
+					"protocol": "shadowsocks",
+					"settings": map[string]interface{}{
+						"servers": []interface{}{
+							map[string]interface{}{
+								"address":  "ss.legacy.org",
+								"port":     8388,
+								"method":   "aes-256-gcm",
+								"password": "secret",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	rawSS, err := xray.BuildRuntimeConfig([]byte(domain.DefaultBaseConfigJSON), legacyState, true)
+	if err != nil {
+		t.Fatalf("BuildRuntimeConfig legacy-ss failed: %v", err)
+	}
+	var ssCfg map[string]interface{}
+	if err := json.Unmarshal(rawSS, &ssCfg); err != nil {
+		t.Fatalf("invalid runtime JSON: %v", err)
+	}
+	for _, obRaw := range ssCfg["outbounds"].([]interface{}) {
+		ob := obRaw.(map[string]interface{})
+		if ob["tag"] == "proxy" {
+			set := ob["settings"].(map[string]interface{})
+			if _, hasServers := set["servers"]; hasServers {
+				t.Errorf("expected legacy servers normalized away in runtime config, got: %v", set)
+			}
+			if set["address"] != "ss.legacy.org" || set["method"] != "aes-256-gcm" || set["password"] != "secret" {
+				t.Errorf("unexpected flat ss runtime settings: %v", set)
+			}
+		}
+	}
 }

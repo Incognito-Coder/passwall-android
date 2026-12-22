@@ -1288,13 +1288,13 @@ function populateEditModalFromNode(node, isNew) {
   document.getElementById("editNodeUUID").value = (user0 && user0.id) || stg.id || "";
   setSelectOrAdd("editNodeFlow", (user0 && user0.flow) || stg.flow || "", "");
   document.getElementById("editNodeVlessEncryption").value = (user0 && user0.encryption) || stg.encryption || "none";
-  document.getElementById("editNodeAlterId").value = (user0 && typeof user0.alterId === "number") ? user0.alterId : 0;
-  setSelectOrAdd("editNodeVmessSecurity", (user0 && user0.security) || "auto", "auto");
-  setSelectOrAdd("editNodeSSMethod", (srv0 && srv0.method) || "aes-256-gcm", "aes-256-gcm");
+  document.getElementById("editNodeAlterId").value = (user0 && typeof user0.alterId === "number") ? user0.alterId : ((typeof stg.alterId === "number") ? stg.alterId : 0);
+  setSelectOrAdd("editNodeVmessSecurity", (user0 && user0.security) || stg.security || "auto", "auto");
+  setSelectOrAdd("editNodeSSMethod", (srv0 && srv0.method) || stg.method || "aes-256-gcm", "aes-256-gcm");
 
   var ss = ob.streamSettings || {};
   var hySet = ss.hysteriaSettings || {};
-  document.getElementById("editNodePassword").value = (proto === "hysteria2") ? (hySet.auth || "") : ((srv0 && srv0.password) || "");
+  document.getElementById("editNodePassword").value = (proto === "hysteria2") ? (hySet.auth || "") : ((srv0 && srv0.password) || stg.password || "");
   document.getElementById("editNodeHyUp").value = hySet.up || "";
   document.getElementById("editNodeHyDown").value = hySet.down || "";
 
@@ -1374,7 +1374,7 @@ function populateEditModalFromNode(node, isNew) {
     fp = ts.fingerprint || "";
     if (ts.alpn && ts.alpn.length) alpn = ts.alpn.join(",");
     allowInsec = !!ts.allowInsecure;
-    pin = ts.pinnedPeerCertificateSha256 || "";
+    pin = ts.pinnedPeerCertSha256 || ts.pinnedPeerCertificateSha256 || "";
   } else if (sec === "reality") {
     var rs = ss.realitySettings || {};
     sni = rs.serverName || "";
@@ -1468,15 +1468,15 @@ function syncVisualToRawJSON() {
   ob.protocol = (p.protocol === "hysteria2") ? "hysteria" : p.protocol;
   if (!ob.settings) ob.settings = {};
   if (p.protocol === "vless") {
-    var u = { id: p.uuid, encryption: p.encryption || "none" };
-    if (p.flow) u.flow = p.flow;
-    ob.settings = { vnext: [{ address: p.address, port: p.port, users: [u] }] };
+    ob.settings = { address: p.address, port: p.port, id: p.uuid, encryption: p.encryption || "none" };
+    if (p.flow) ob.settings.flow = p.flow;
   } else if (p.protocol === "vmess") {
-    ob.settings = { vnext: [{ address: p.address, port: p.port, users: [{ id: p.uuid, alterId: p.alter_id, security: p.vmess_security || "auto" }] }] };
+    ob.settings = { address: p.address, port: p.port, id: p.uuid, security: p.vmess_security || "auto" };
+    if (p.alter_id > 0) ob.settings.alterId = p.alter_id;
   } else if (p.protocol === "trojan") {
-    ob.settings = { servers: [{ address: p.address, port: p.port, password: p.password }] };
+    ob.settings = { address: p.address, port: p.port, password: p.password };
   } else if (p.protocol === "shadowsocks") {
-    ob.settings = { servers: [{ address: p.address, port: p.port, method: p.ss_method || "aes-256-gcm", password: p.password }] };
+    ob.settings = { address: p.address, port: p.port, method: p.ss_method || "aes-256-gcm", password: p.password };
   } else if (p.protocol === "hysteria2") {
     ob.settings = { version: 2, address: p.address, port: p.port };
   } else if (p.protocol === "wireguard") {
@@ -1761,7 +1761,7 @@ function openCreateNode() {
     outbound: {
       tag: "proxy",
       protocol: "vless",
-      settings: { vnext: [{ address: "", port: 443, users: [{ id: "", encryption: "none" }] }] },
+      settings: { address: "", port: 443, id: "", encryption: "none" },
       streamSettings: { network: "tcp" }
     }
   };

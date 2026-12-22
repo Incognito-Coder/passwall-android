@@ -330,6 +330,7 @@ func OutboundMapToNode(ob map[string]interface{}, nameHint, group string) (domai
 	tag, _ := obCopy["tag"].(string)
 	obCopy["tag"] = "proxy"
 	obCopy["protocol"] = OutboundProtocolForNode(proto)
+	NormalizeOutboundForXray(obCopy)
 
 	name := strings.TrimSpace(nameHint)
 	if name == "" {
@@ -584,20 +585,19 @@ func parseVMessURI(rawURI, id, group string) (domain.NodeProfile, error) {
 			ss["tcpSettings"] = buildHTTPRequestHeader(path, host)
 		}
 	}
+	settings := map[string]interface{}{
+		"address":  addr,
+		"port":     port,
+		"id":       uuid,
+		"security": scy,
+	}
+	if aid > 0 {
+		settings["alterId"] = aid
+	}
 	ob := map[string]interface{}{
-		"tag":      "proxy",
-		"protocol": "vmess",
-		"settings": map[string]interface{}{
-			"vnext": []interface{}{
-				map[string]interface{}{
-					"address": addr,
-					"port":    port,
-					"users": []interface{}{
-						map[string]interface{}{"id": uuid, "alterId": aid, "security": scy},
-					},
-				},
-			},
-		},
+		"tag":            "proxy",
+		"protocol":       "vmess",
+		"settings":       settings,
 		"streamSettings": ss,
 	}
 	return domain.NodeProfile{
@@ -680,14 +680,10 @@ func parseShadowsocksURI(rawURI, id, group string) (domain.NodeProfile, error) {
 		"tag":      "proxy",
 		"protocol": "shadowsocks",
 		"settings": map[string]interface{}{
-			"servers": []interface{}{
-				map[string]interface{}{
-					"address":  addr,
-					"port":     port,
-					"method":   method,
-					"password": password,
-				},
-			},
+			"address":  addr,
+			"port":     port,
+			"method":   method,
+			"password": password,
 		},
 	}
 	return domain.NodeProfile{
@@ -917,31 +913,20 @@ func parseVlessOrTrojanURL(u *url.URL, proto, userID, addr string, port int, nam
 		if enc == "" {
 			enc = "none"
 		}
-		userObj := map[string]interface{}{
+		settings = map[string]interface{}{
+			"address":    addr,
+			"port":       port,
 			"id":         userID,
 			"encryption": enc,
 		}
 		if flow := q.Get("flow"); flow != "" {
-			userObj["flow"] = flow
-		}
-		settings = map[string]interface{}{
-			"vnext": []interface{}{
-				map[string]interface{}{
-					"address": addr,
-					"port":    port,
-					"users":   []interface{}{userObj},
-				},
-			},
+			settings["flow"] = flow
 		}
 	} else {
 		settings = map[string]interface{}{
-			"servers": []interface{}{
-				map[string]interface{}{
-					"address":  addr,
-					"port":     port,
-					"password": userID,
-				},
-			},
+			"address":  addr,
+			"port":     port,
+			"password": userID,
 		}
 	}
 

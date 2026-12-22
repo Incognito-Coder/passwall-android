@@ -289,9 +289,15 @@ func TestApiNodesEditAction(t *testing.T) {
 	if updated.Name != "Updated-Node-Alias" || updated.Address != "new-server.org" || updated.Port != 8443 {
 		t.Errorf("unexpected updated metadata: %+v", updated)
 	}
-	vObj := updated.Outbound["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})
-	if vObj["address"] != "new-server.org" || vObj["port"] != 8443 {
-		t.Errorf("expected outbound vnext to be updated, got: %v", vObj)
+	stSettings := updated.Outbound["settings"].(map[string]interface{})
+	if _, hasVnext := stSettings["vnext"]; hasVnext {
+		t.Errorf("expected flat outbound settings without legacy vnext, got: %v", stSettings)
+	}
+	if stSettings["address"] != "new-server.org" || stSettings["port"] != float64(8443) && stSettings["port"] != 8443 {
+		t.Errorf("expected flat outbound address/port to be updated, got: %v", stSettings)
+	}
+	if stSettings["id"] == nil || stSettings["id"] == "" {
+		t.Errorf("expected partial edit to preserve flat VLESS UUID id, got: %v", stSettings)
 	}
 	reality := updated.Outbound["streamSettings"].(map[string]interface{})["realitySettings"].(map[string]interface{})
 	if reality["serverName"] != "new.sni.com" {

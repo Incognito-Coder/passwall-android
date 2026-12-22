@@ -8,7 +8,7 @@ set -euo pipefail
 # BUILD_APK:    auto (default), true, false
 MOD_VERSION="${1:-${MOD_VERSION:-v1.2.9}}"
 MOD_VERSION_CODE="${2:-${MOD_VERSION_CODE:-}}"
-XRAY_VER="${3:-${XRAY_VER:-v26.11.9}}"
+XRAY_VER="${3:-${XRAY_VER:-v26.12.22}}"
 BUILD_TARGET="${4:-${BUILD_TARGET:-all}}"
 GEO_SOURCE="${5:-${GEO_SOURCE:-chocolate4u}}"
 BUILD_APK="${6:-${BUILD_APK:-auto}}"
