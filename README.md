@@ -263,13 +263,13 @@ chmod +x build.sh
 
 # Pass custom version, versionCode, Xray version, target, geo source, and APK build mode:
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.2.9 129
+./build.sh v1.3.0 130
 
 # Or via environment variables (bundling FDeghy rules and skipping companion APK build):
-MOD_VERSION=v1.2.9 MOD_VERSION_CODE=129 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+MOD_VERSION=v1.3.0 MOD_VERSION_CODE=130 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
-When pushing a Git tag (e.g. `git tag v1.2.9 && git push origin v1.2.9`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `129`), builds universal / ARM64 / ARMv7 Magisk/KernelSU ZIPs along with `XTLS/Xray-core`, `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` / `Loyalsoldier/v2ray-rules-dat` via `workflow_dispatch`), and the `PasswallHelper.apk` companion app (`passwall-helper-<ver>.apk`), then publishes a GitHub Release with commit notes.
+When pushing a Git tag (e.g. `git tag v1.3.0 && git push origin v1.3.0`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `130`), builds universal / ARM64 / ARMv7 Magisk/KernelSU ZIPs along with `XTLS/Xray-core`, `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` / `Loyalsoldier/v2ray-rules-dat` via `workflow_dispatch`), and the `PasswallHelper.apk` companion app (`passwall-helper-<ver>.apk`), then publishes a GitHub Release with commit notes.
 
 ## CLI Usage (ADB / Termux)
 
