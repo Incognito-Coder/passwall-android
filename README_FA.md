@@ -290,15 +290,15 @@ chmod +x build.sh
 
 # یا بیلد با مشخص کردن نسخه و versionCode دلخواه (و کنترل ساخت APK همراه با BUILD_APK):
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.3.0 130
+./build.sh v1.3.1 131
 
 # یا با متغیرهای محیطی (از جمله انتخاب منبع FDeghy به جای Chocolate4U و غیرفعال کردن بیلد APK):
-MOD_VERSION=v1.3.0 MOD_VERSION_CODE=130 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+MOD_VERSION=v1.3.1 MOD_VERSION_CODE=131 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
 </div>
 
-در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.3.0 && git push origin v1.3.0`)، اکشن گیت‌هاب به طور خودکار بیلدهای Universal / ARMv7 / ARM64 را به همراه هسته Xray، دیتابیس‌های ژئو و اپلیکیشن همراه `PasswallHelper.apk` (`passwall-helper-<ver>.apk`) ساخته و در Release منتشر می‌کند.
+در هنگام ارسال تگ جدید به ریپازیتوری (مانند `git tag v1.3.1 && git push origin v1.3.1`)، اکشن گیت‌هاب به طور خودکار بیلدهای Universal / ARMv7 / ARM64 را به همراه هسته Xray، دیتابیس‌های ژئو و اپلیکیشن همراه `PasswallHelper.apk` (`passwall-helper-<ver>.apk`) ساخته و در Release منتشر می‌کند.
 
 ---
 
