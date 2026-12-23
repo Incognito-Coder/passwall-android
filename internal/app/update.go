@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -169,7 +170,9 @@ func isSafeHTTPURL(raw string) bool {
 }
 
 func fetchGitHubLatestRelease(currentVersion string, useProxy bool) (*githubReleaseResponse, error) {
-	tr := &http.Transport{}
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
 	if useProxy {
 		proxyURL, err := url.Parse("socks5://127.0.0.1:10808")
 		if err != nil {

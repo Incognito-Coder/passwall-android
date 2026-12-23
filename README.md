@@ -16,8 +16,7 @@
 
 OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 17 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core v26.12.22+` and an embedded ES5 web dashboard.
 
-> **Project Origin & Disclaimer:**  
-> The name and concept of this project were inspired by OpenWrt's **Passwall** transparent proxy tool. However, this project is completely separate and independent from OpenWrt Passwall's source code—it was designed, engineered, and written from scratch in Go specifically for Android, Magisk, and KernelSU environments.
+> Independent Go implementation for Android (Magisk / KernelSU / APatch), inspired by OpenWrt Passwall.
 
 ## Screenshots
 
@@ -76,213 +75,99 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 
 ## Features
 
-- **System-Wide & Hotspot/NAT Transparent Proxy:** Captures local apps (`OUTPUT`) and Wi-Fi hotspot / USB tethering clients (`PREROUTING`) across all interfaces (`wlan0`, `ap0`, `swlan0`, `rndis0`). Features multi-interface `rp_filter=0` mitigation, `route_localnet=1`, tethering NAT masquerading, and forward chain acceptance so connected devices never get "no internet".
-- **Android 6.0+ & ARMv7 Compatibility:** Automatically detects kernel `xt_TPROXY` support at startup and falls back to `nat REDIRECT` on legacy Android 6 vendor kernels, with `GOGC=80` and `GOMEMLIMIT=128MiB` Xray memory tuning.
-- **Xray-core `v26.12.22+` & Automatic Legacy Outbound Migration:** Uses native flat outbound `settings` across `vless`, `vmess`, `trojan`, and `shadowsocks` alongside a `freedom` firewall `block` outbound, while automatically normalizing legacy `settings.vnext` / `settings.servers` outbounds (and `pinnedPeerCertificateSha256` -> `pinnedPeerCertSha256`) from saved `state.json`, `config.json`, backups, or imported JSON feeds at runtime.
-- **Android 12+ eBPF & Hardware Tethering Offload Bypass & Netd Watchdog:** Disables tether hardware offload (`settings put global tether_offload_disabled 1`, `cmd connectivity tether offload set false`, and `ndc`) so hotspot traffic traverses Netfilter, and dynamically restores routing rules and sysctls if Android resets tables during network switches.
-- **Zero-Loss Config, Boot Stop Persistence & Factory Reset:** Automatically preserves base Xray configuration (`config.json`) and UI state (`state.json` — saved nodes, subscriptions, active node, DNS/Geo/Settings/Notification preferences, and per-app split tunnel UIDs) across Magisk, KernelSU, and APatch module ZIP updates via `/data/adb/passwall/`. Includes KernelSU Repository metadata (`module.yaml`). Stopping the service (`Stop` button or `passwall stop`) persists across reboots so `passwall-droid boot` skips autostart until you start it again. Includes one-click **Reset to Default** in the Web UI and CLI (`passwall reset-config`).
-- **Passwall Helper Companion APK & Native Notifications:** Automatically bundles and installs the lightweight companion app (`com.incognito.notificationhelper` / `PasswallHelper.apk`) alongside `/system/bin/notify`. Opens the Web Dashboard cleanly in full-screen native WebView (with file chooser for backups) and pushes heads-up Android alerts for connection changes, crashes/restarts, geo/sub updates, skipped boot autostart, and active **Hotspot / USB Tethering IPs & WebUI URLs**.
-- **Built-in Geoview (`.dat` Browser & Lookup):** Inspect categories and attributes directly inside `geosite.dat` and `geoip.dat`, test domain/IP/CIDR matches cleanly without external tools, and add matching tags to Direct, Proxy, or Block rules in one click.
-- **PWA & Home Screen App Support:** Includes Web App Manifest (`manifest.webmanifest`), adaptive icons, and SVG/PNG favicons so you can install the dashboard to your Android home screen directly from the browser.
-- **Domain-Aware Routing & Leak Prevention:** Bridges Layer 3/4 Netfilter IP packets to Layer 7 domain routing using UDP/TCP port 53 DNS interception and TLS/HTTP/QUIC SNI sniffing (`sniffing.destOverride = ["http", "tls", "quic"]`). Rejects Android Private DNS (DoT port 853) to prevent leaks, blocks IPv6 via kernel sysctls and `ip6tables` drop rules, blocks QUIC (UDP 443) to force standard TLS SNI sniffing, and preserves custom user routing rules.
-- **Embedded Web Control Panel (`http://127.0.0.1:9090` or `http://<phone-ip>:9090` on LAN):**
-  - Switch routing modes (`Rule`, `Global`, `Direct`) with deadlock-free domain resolution for proxy nodes.
-  - Dedicated **DNS Settings** tab: toggle **DNS Redirect (Port 53)** and configure Remote DNS (`tcp://1.1.1.1`, `https://dns.google/dns-query`, etc.), Direct DNS (`1.1.1.1`, `localhost`, `10.202.10.202`, etc.), plus independent Direct and Remote Query Strategies (`UseIPv4`, `UseIP`, `UseIPv6`).
-  - Dedicated **Tethered Clients** tab (`Clients`): live discovery of connected Wi-Fi Hotspot (`ap*`, `swlan*`, AP `wlan*`) and USB Tethering (`rndis*`, `usb*`, `ncm*`) devices across Android 6–17+ showing IPv4/IPv6, MAC, hostname, interface, and neighbor/DHCP/hostapd state, plus one-tap **Flush Not Connected**.
-  - **Status & Resource Monitor:** Dedicated **Status Tab** and live resource pills displaying real-time battery percentage & charging status, daemon & Xray-core CPU/RAM usage, active node indicator, and **Live Network Speed (In / Out)** download/upload counters.
-  - **Full Node Creator & Visual/Raw Editor:** Create nodes from scratch (`+ New Node`), duplicate, or edit existing nodes across Visual Editor (VLESS/VMess/Trojan/Shadowsocks/Hysteria2/WireGuard, XHTTP/WS/gRPC/HTTPUpgrade/mKCP transports, TLS/REALITY/PIN/uTLS, `sockopt.domainStrategy`), Raw Outbound JSON, and Share URI export with automatic hot-reload.
-  - **Full Runtime Logs & Backup/Restore:** View untruncated system and Xray logs with line count and one-click `.log` download, plus full `.json` backup/restore in the **Config** tab.
-  - **Battery & CPU Optimizations:** Tuned specifically for mobile endurance: 30s watchdog interval, sysctl write deduplication, in-memory state caching, Go GC tuning (`GOGC=80`, `GOMEMLIMIT=128MiB`), and Page Visibility API smart polling.
-  - Dedicated **Geo Rules Settings** tab: toggle domestic bypass (Iran / China), ad-blocking (`geosite:category-ads-all`), configure custom Direct, Proxy, and Block domain & IP lists, inspect `geoip.dat` and `geosite.dat` status, and update geo assets on-the-fly over direct WAN.
-  - Import `vless://` (including `xhttp`, `ws`, `grpc`, `tls`, `reality`), `trojan://`, `vmess://`, `ss://`, `hysteria2://` / `hy2://`, and `wireguard://` / `wg://` links, standard WireGuard `.conf` (`[Interface]` / `[Peer]`) profiles, or Xray JSON configs.
-  - Manage **multiple subscriptions** (plain/Base64/WireGuard/JSON feeds) with per-subscription enable toggles, direct WAN (`SO_MARK 0x02000000`) fetching, optional SSL/TLS bypass, scheduled auto-updates, and active node preservation on update (updating subscriptions never jumps back to the first node).
-  - Concurrent TCP/TLS latency tester with one-tap **Fastest** node selection.
-  - Per-app UID split tunneling (`Bypass Selected` or `Proxy Only Selected`) while keeping hotspot clients proxied.
+- **Transparent Proxy (Local & Hotspot/USB):** Proxies local apps (`OUTPUT`) and tethered clients (`PREROUTING`) across `wlan*`, `ap*`, `swlan*`, `rndis*`, `ncm*` with automatic `rp_filter=0`, `route_localnet=1`, and NAT masquerading.
+- **Android 6.0+ & ARMv7 Support:** Auto-detects `xt_TPROXY` and falls back to `nat REDIRECT` on legacy kernels, tuned with `GOGC=80` and `GOMEMLIMIT=128MiB`.
+- **Xray-core `v26.12.22+`:** Uses flat outbound `settings` and `freedom` `block` outbound, with automatic migration of legacy `settings.vnext` / `settings.servers` and `pinnedPeerCertificateSha256` configs.
+- **Android 12+ Offload Bypass & Watchdog:** Disables hardware tether offload and restores Netfilter rules/sysctls when Android resets tables.
+- **Persistent Config & Reset:** Preserves `config.json` and `state.json` under `/data/adb/passwall/` across updates, includes KernelSU `module.yaml`, persists stopped state across reboots, and supports one-click `Reset to Default`.
+- **Passwall Helper APK & Notifications:** Bundles `com.incognito.notificationhelper` (`PasswallHelper.apk`) with `/system/bin/notify` for full-screen WebView access and lifecycle/tether IP alerts.
+- **Geoview (`.dat` Browser & Lookup):** Inspects `geosite.dat` / `geoip.dat` tags, tests domain/IP/CIDR matches, and adds rules directly.
+- **PWA Support:** Includes `manifest.webmanifest` and icons for home screen installation.
+- **Domain-Aware Routing & Leak Prevention:** Port 53 DNS interception, HTTP/TLS/QUIC SNI sniffing, DoT (`853`) rejection, IPv6 blocking, and QUIC (UDP `443`) dropping.
+- **Web Dashboard (`http://127.0.0.1:9090`):**
+  - `Rule`, `Global`, and `Direct` routing modes.
+  - **Status:** Active node, live In/Out network speed, battery, and CPU/RAM telemetry.
+  - **Nodes & Sub:** Multi-subscription manager (Base64/plain/WireGuard/JSON, direct WAN `SO_MARK 0x02000000`, optional TLS bypass, auto-update, active node preservation), manual import (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `wireguard://`, `.conf`, JSON), Visual/JSON/URI editor, ping & **Fastest** switcher.
+  - **Clients:** Live Hotspot & USB client discovery with filter, search, and **Flush Not Connected**.
+  - **DNS:** DNS Redirect toggle, Remote/Direct DNS presets, and independent query strategies (`UseIPv4`, `UseIP`, `UseIPv6`).
+  - **Geo Rules:** `domainStrategy`/`domainMatcher`, Iran/China bypass, AdBlock, custom lists, `Chocolate4U` / `FDeghy` / `Loyalsoldier` presets, and Geoview.
+  - **Apps:** Per-app UID split tunneling (`Bypass Selected` / `Proxy Only Selected`).
+  - **Config:** Full `.json` backup/restore and base `config.json` editor.
+  - **Settings:** Daemon watchdog, boot delay, stop/start/restart schedules, forwarding ports/method, IPv6/DoT/offload toggles, Xray log level/buffer/sniffing/fragment, notifications, and GitHub update check.
+  - **Logs:** Live scrollable logs, line count, `.log` download, and clear.
 
-## Configuration & Usage Tutorial
+## Usage Guide
 
 <details>
-<summary><b>📖 Full Configuration Tutorial (Click to Expand)</b></summary>
+<summary><b>Full Usage Guide</b></summary>
 
-### 1. Accessing the Web Dashboard
-After flashing the module in **Magisk**, **KernelSU**, or **APatch** and rebooting your device, the transparent proxy service starts automatically in the background (unless previously stopped). The installer also installs the **Passwall Helper** companion app (`open it once on Android 13+` to grant notification permission and launch the built-in full-screen dashboard viewer).
+### 1. Access the Dashboard
+Flash in **Magisk**, **KernelSU**, or **APatch** and reboot. Open **Passwall Helper** (grant notification permission on Android 13+) or visit:
+```text
+http://127.0.0.1:9090
+```
+From another device on Wi-Fi, Hotspot, or USB tethering:
+```text
+http://<phone-ip>:9090
+```
+For USB tethering, check the USB adapter's **Default Gateway** (`ipconfig` on Windows, `ip route show default` on Linux), the **Clients** tab, or `su -c passwall clients`.
 
-- **Via Passwall Helper App or Mobile Browser (on your phone):** Open **Passwall Helper** from your launcher, tap **Add to Home Screen** (PWA), or visit:
-  ```text
-  http://127.0.0.1:9090
-  ```
-- **From another device on the same Wi-Fi / Hotspot / USB Tethering (PC, tablet, laptop):**
-  ```text
-  http://<phone-ip>:9090
-  ```
-  *(When Hotspot or USB Tethering starts with Passwall Helper installed, a notification automatically displays your phone's tether IP and WebUI URL. On Wi-Fi/Hotspot you can also check **Settings -> About Phone -> Status Information -> IP address** or run `ip addr show wlan0`; for **USB Tethering**, check the USB adapter's **Default Gateway** via `ipconfig` on Windows / `ip route show default` on Linux, check the **Clients** tab on the phone at `http://127.0.0.1:9090`, or run `su -c passwall clients`).*
+### 2. Service Controls & Routing
+- **Top card:** `RUNNING`/`STOPPED` status, Xray version, Netfilter mode (`TPROXY`/`REDIRECT`), PID, battery/CPU/RAM pills, Google/GitHub probe (**Check**), and `Start` / `Restart` / `Stop` (`Stop` persists across reboots until started again).
+- **Routing Policy:** `Rule` (bypass configured domestic/direct rules), `Global` (proxy all non-LAN traffic), or `Direct` (all traffic direct WAN).
+- **Proxy Local Device (Localhost):** When off, only Hotspot and USB clients are proxied.
 
----
+### 3. Nodes & Subscriptions (`Nodes & Sub`)
+- Add multiple subscriptions with optional name, auto-update (`6`/`12`/`24` hours), and **Ignore SSL / TLS certificate errors**. Updates run over direct WAN and keep your active node.
+- Import URIs (`vless://`, `trojan://`, `vmess://`, `ss://`, `hysteria2://`/`hy2://`, `wireguard://`/`wg://`), WireGuard `.conf`, or Xray JSON.
+- Create (`+ New Node`), edit, or duplicate nodes using **Visual Editor**, **Raw Outbound JSON**, or **Share URI**.
+- Use **Ignore VLESS Without TLS / Encryption Error** for plain public VLESS nodes via the local bridge.
+- Test nodes with **Ping**, **Ping All**, or **Fastest**.
 
-### 2. Header & Status Controls
-The top card displays real-time daemon information and connectivity:
-- **Status Badge:** Displays `RUNNING` (green) when both `xray-core` and Netfilter interception rules are active, or `STOPPED` (red).
-- **Service Info:** Shows running Xray core version, Netfilter interception mode (`TPROXY (mangle)` on modern kernels or `REDIRECT (nat)` on legacy kernels), and the process PID.
-- **Resource Pills & Status Tab:** Real-time battery percentage (`🔋 85% Charging`), Passwall module CPU & RAM (RSS), Xray-core CPU & RAM usage, and a **Live Network Speed (In / Out)** card showing download/upload rates, active WAN interface(s), and resettable session totals.
-- **Connectivity Monitor:** Tap **Check** to test live round-trip latency to **Google** (proxied WAN) and **GitHub** (direct/CDN).
-- **Service Controls:**
-  - `Start`: Launches Xray-core, sets up transparent Netfilter routing, and enables autostart on reboot.
-  - `Restart`: Reloads runtime configurations and restarts networking rules without dropping system sockets.
-  - `Stop`: Stops Xray-core, flushes all Netfilter chains (`PASSWALL_PRE`, `PASSWALL_OUT`, etc.), and persists the stopped state so rebooting (`passwall boot`) will not autostart until you press `Start` again.
+### 4. Tethered Clients (`Clients`)
+- Live Hotspot and USB client list from `/proc/net/arp`, `ip neigh`, DHCP leases, `iw dev`, and `hostapd_cli`.
+- Filter by `All` / `Hotspot` / `USB`, search, copy IP, or tap **Flush Not Connected**.
 
----
+### 5. DNS (`DNS`)
+- Toggle **DNS Redirect** (port 53 interception and DoT 853 blocking).
+- Set **Remote DNS**, **Direct DNS**, and query strategies (`UseIPv4`, `UseIP`, `UseIPv6`).
 
-### 3. Routing Modes & Localhost Proxy
-Select your preferred traffic routing strategy:
-- **Rule Mode (Bypass IR / CN):** Domestic services, local banking apps, and non-blocked websites route direct through WAN without consuming proxy bandwidth. Censored/foreign websites route through the active proxy node.
-- **Global Mode:** All outgoing traffic (except private RFC 1918 LAN ranges) is forwarded through the active proxy node.
-- **Direct Mode:** Netfilter rules remain active, but all outbound traffic is routed direct via WAN.
-- **Proxy Local Device (Localhost) Checkbox:**
-  - **Enabled (Default):** Both local Android apps on your phone and tethered clients (Wi-Fi Hotspot / USB Tethering) are transparently proxied.
-  - **Disabled:** Only Wi-Fi Hotspot and USB Tethering clients are proxied through the node; apps running locally on your phone route direct WAN. *(Ideal for using an Android device as a dedicated, low-power transparent VPN gateway).*
+### 6. Geo Rules & Geoview (`Geo Rules`)
+- Configure `domainStrategy`, `domainMatcher`, Iran/China bypass, AdBlock, and custom Direct/Proxy/Block lists (one entry per line).
+- Switch between `Chocolate4U/Iran-v2ray-rules`, `FDeghy/Iran-v2ray-rules`, `Loyalsoldier/v2ray-rules-dat`, or custom URLs (with optional TLS error bypass).
+- Use **Geoview** to browse `geosite.dat` / `geoip.dat`, test domain/IP/CIDR matches, and add tags to Direct, Proxy, or Block.
 
----
+### 7. Per-App Split Tunneling (`Apps`)
+- Choose **Bypass Selected Apps** or **Proxy Only Selected Apps**. Tethered Hotspot/USB clients are always proxied.
 
-### 4. Nodes & Multiple Subscriptions (`Nodes & Sub` Tab)
-- **Managing Multiple Subscriptions:**
-  1. Enter an optional **Name** and paste your subscription URL (Base64, plaintext URIs, WireGuard `.conf`, or Xray JSON) into the **Subscription URL** field.
-  2. Choose an **Auto-Update** interval (`Every 6 Hours`, `Every 12 Hours`, `Every 24 Hours`, or `Off`) and optionally check **Ignore SSL / TLS certificate errors**.
-  3. Click **Add / Save Sub** (or **Update Now**) to store or fetch immediately over direct WAN (`SO_MARK 0x02000000`). All enabled subscription hostnames/IPs are automatically bypassed by Xray's direct routing rules.
-  4. Use the subscription list to **Update** individual feeds, click **Update All** for all enabled subscriptions, **Enable / Disable**, **Edit**, or **Delete** feeds independently.
-  5. **Active Node Preservation:** Updating any subscription matches nodes by ID/credentials to retain latencies and keeps your currently selected active node (never jumping to node #1 unless that node was deleted from the feed).
-- **Manual Node Import:**
-  - Paste any supported sharing URI, WireGuard `.conf` (`[Interface]`/`[Peer]`), or Xray JSON outbound/config into **Manual URI / Config Import** and tap **Import & Connect**:
-    - `vless://` (supports `reality`, `ws`, `xhttp`, `splithttp`, `grpc`, `tls`)
-    - `trojan://`
-    - `vmess://`
-    - `ss://` (standard and legacy base64 formats)
-    - `hysteria2://` / `hy2://`
-    - `wireguard://` / `wg://`, WireGuard `.conf` INI, and Xray JSON (`wireguard` with userspace `noKernelTun` enabled by default for Android compatibility, local addresses, peer public key, PSK, `reserved` bytes, MTU, and keepalive)
-- **Testing, Editing & Node Creation/Switching:**
-  - Tap **+ New Node** to create a node from scratch, or **Edit** / **Duplicate** on any saved node to customize via **Visual Editor** (protocol auth, VLESS flow/encryption, Hysteria2 bandwidth & `salamander` obfs, WireGuard keys/CIDRs/`reserved`/MTU/`noKernelTun`, TCP/WS/XHTTP/HTTPUpgrade/gRPC/mKCP transport, TLS/REALITY/uTLS/ALPN/`pinnedPeerCertSha256`, `sockopt.domainStrategy`), **Raw Outbound JSON**, or **Share URI** import/export.
-  - Toggle **Ignore VLESS Without TLS / Encryption Error** if you need to connect to an unencrypted public VLESS node through Passwall's local loopback bridge.
-  - Tap **Ping** next to any node to measure real-world round-trip time (ms).
-  - Tap **Ping All** to test all imported nodes sequentially.
-  - Tap **Fastest** to automatically test and switch to the lowest-latency reachable node.
-  - Tap **Use** to make a specific node active immediately.
+### 8. Config & Backup (`Config`)
+- Export/import `.json` backups (file or paste) covering state and base `config.json`.
+- Edit base `config.json` directly or tap **Reset to Default** (`su -c passwall reset-config`) while keeping saved nodes/subscriptions.
 
----
+### 9. Settings (`Settings`)
+- **Delay Settings:** Watchdog toggle, boot delay (`seconds`), and stop/start/restart schedules (`Loop Mode` supported for restart).
+- **Forwarding Settings:** Proxy method (`Auto`/`TPROXY`/`REDIRECT`), No Redir / Proxy Drop ports, IPv6 block, DoT 853 block, and hardware tether offload toggle.
+- **Xray Settings:** Log level, buffer size (`KiB`), traffic sniffing, destination override + excluded domains, and TCP/TLS `finalmask` fragmentation.
+- **Passwall Helper & Notifications:** Toggle alerts, check helper APK status, or send a test notification.
+- **Software Update (GitHub):** Check latest release from `Incognito-Coder/passwall-android`.
 
-### 4b. Tethered Client Discovery (`Clients` Tab)
-Inspect devices connected via your phone's **Wi-Fi Hotspot** and **USB Tethering** in real time (Android 6–17+):
-- **Summary & Interface Pills:** Displays total connected clients, Wi-Fi Hotspot count, USB Tethering count, and active local tethering interfaces (`ap0`, `swlan0`, `rndis0`, `ncm0`, `wlan*`, etc.) while excluding upstream WAN interfaces.
-- **Multi-Source Discovery:** Fuses `/proc/net/arp`, `ip neigh`, legacy and Android 11+ APEX DHCP leases (`dnsmasq.leases`), `iw dev`, and `hostapd_cli` where available to report hostname, IPv4/IPv6 address, MAC address, interface, neighbor state (`REACHABLE` / `STALE` / `LEASE`), and discovery sources.
-- **Filter & Copy:** Filter by **All**, **Hotspot**, or **USB**, search by hostname/IP/MAC/interface, copy any client IP in one tap, or tap **Flush Not Connected** to clear disconnected/stale neighbors and cached DHCP lease entries while keeping active devices intact.
-
----
-
-### 5. DNS Configuration (`DNS` Tab)
-Passwall features an internal dokodemo-door DNS interception server running on port `1053` with TCP and UDP support:
-- **DNS Redirect:** Toggle port `53` DNS hijacking (and DoT port `853` blocking) for phone & tethered devices to Xray internal DNS. Disable to let system/client DNS bypass interception.
-- **Remote DNS (Proxied / Foreign):**
-  The DNS resolver used for blocked and foreign domains through the proxy tunnel.
-  - Presets: `tcp://1.1.1.1`, `1.1.1.1` (UDP), `tcp://8.8.8.8`, `https://1.1.1.1/dns-query` (Cloudflare DoH), `https://dns.google/dns-query` (Google DoH).
-  - **Remote Query Strategy:** `UseIPv4` *(Recommended)*, `UseIP`, or `UseIPv6`.
-- **Direct DNS (Domestic / Node Resolution):**
-  The DNS resolver used over direct WAN for domestic domains, active proxy node hostnames, and subscription links.
-  - Presets: `1.1.1.1` (Cloudflare UDP), `localhost` (System DNS), `10.202.10.202` (Shecan), `77.88.8.8` (Yandex), `223.5.5.5` (AliDNS).
-  - **Direct Query Strategy:** `UseIPv4` *(Recommended)*, `UseIP`, or `UseIPv6`.
-- Tap **Save & Apply DNS** to apply resolver changes and restart the engine.
-
----
-
-### 6. Geo Rules & Routing Policy (`Geo Rules` Tab)
-Fine-tune Layer 7 routing policies and geosite/geoip database rulesets:
-- **Routing Strategy & Matcher:** Configure Xray `routing.domainStrategy` (`AsIs`, `IPIfNonMatch`, `IPOnDemand`) and `routing.domainMatcher` (`hybrid` or `linear`).
-- **Built-in Policy Toggles (Rule Mode):**
-  - **Bypass Iran Domestic Traffic:** Routes `domain:ir`, `geosite:ir`, `geosite:category-ir`, and `geoip:ir` direct via WAN.
-  - **Bypass China Traffic:** Routes `geosite:cn` and `geoip:cn` direct via WAN.
-  - **Block Ads & Tracking:** Routes `geosite:category-ads-all` to the `block` outbound (`freedom` blocking firewall rule).
-- **Custom Routing Lists:**
-  Add custom rules (one entry per line). Supports domains (`example.com`), domain tags (`domain:bank.ir`), geosite tags (`geosite:google`), IP addresses (`1.2.3.4`), CIDR blocks (`10.0.0.0/8`), and geoip tags (`geoip:telegram`):
-  - **Direct / Bypass Domains & IPs:** Always routed directly over WAN.
-  - **Force Proxy Domains & IPs:** Always routed through the proxy tunnel.
-  - **Block Domains & IPs:** Always dropped/blackholed.
-  Tap **Save & Apply Geo Rules** to update routing rules.
-- **Geo Database Files (`geoip.dat` & `geosite.dat`) & Geoview Browser:**
-  - View live file existence, size (MB), installed ruleset provider, and last modified timestamp for both databases.
-  - Switch seamlessly between **Iran Rules (Chocolate4U)** (`Chocolate4U/Iran-v2ray-rules`), **Iran Rules (FDeghy)** (`FDeghy/Iran-v2ray-rules`), and **Global Rules (Loyalsoldier)** (`Loyalsoldier/v2ray-rules-dat`) presets, or specify custom download URLs.
-  - Check **Ignore SSL / TLS certificate errors** if downloading Geo files from custom mirrors or endpoints with TLS certificate issues.
-  - Tap **Switch & Update Geo Files** (or **Update Geo Files**) to download the latest dat files directly over WAN without disconnecting your existing proxy session.
-  - Tap **Browse** (or use **Geoview (.dat Browser & Lookup)**) to inspect categories inside `geosite.dat` / `geoip.dat`, filter attributes (such as `@cn`, `@ads`), test which rule category matches a domain, IP, or CIDR, and add tags directly with **+ Direct**, **+ Proxy**, or **+ Block**.
-
----
-
-### 7. Per-App Split Tunneling (`Apps` Tab)
-Control which Android applications route through Passwall:
-- **Filter Modes:**
-  - **Bypass Selected Apps:** Proxies all apps except the checked applications (useful for bypassing banking and local streaming apps).
-  - **Proxy Only Selected Apps:** Routes all apps direct WAN except the checked applications (useful for tunneling only browsers and messaging apps).
-- **Search & Selection:** Filter installed packages by name or UID in real-time and toggle checkboxes.
-- Tap **Save & Apply App Rules** to configure iptables UID match chains (`--uid-owner`).
-- *Note:* Tethered Wi-Fi Hotspot and USB clients are always proxied regardless of per-app rules.
-
----
-
-### 8. Backup & Base Config Editor (`Config` Tab)
-- **Backup & Restore:** Click **Download Backup (.json)** or **View / Copy JSON** to export all nodes, subscriptions, DNS, geo rules, per-app split tunneling, VLESS switcher, Delay/Forwarding/Xray/Notification preferences, and base `config.json`. Restore from a `.json` file (supported natively inside **Passwall Helper** too) or via **Paste / Edit Backup JSON**.
-- **Config Editor:** Directly inspect or modify Xray's `config.json` base template (e.g. adding custom inbounds, socks ports, or custom stream settings). Click **Save & Apply** to validate JSON and restart Xray.
-- **Factory Reset:** If a custom configuration causes a crash or failure, tap **Reset to Default** (or run `su -c passwall reset-config` in shell) to restore factory defaults while preserving your saved nodes and subscriptions.
-
----
-
-### 9. Delay, Forwarding & Xray Settings (`Settings` Tab)
-Configure OpenWrt Passwall-style daemon, Netfilter, and Xray core settings under the **Settings** tab:
-- **Delay Settings:**
-  - **Open and close Daemon:** Enable or disable background watchdog rule/sysctl monitoring and automatic Xray restart on unexpected exits.
-  - **Delay Start:** Specify a boot startup delay in seconds (`0` disables extra boot delay) before Passwall automatically launches Xray while keeping the Web UI accessible immediately.
-  - **Automatic Stop / Start / Restart Schedules:** Configure daily or weekday schedules (`Every day`, `Every Monday`–`Every Sunday`, plus `Loop Mode` every `1`–`24` hours for automatic restarts) with specific `HH:MM` trigger times.
-- **Forwarding Settings:**
-  - **Proxy Method:** Select `Auto` (prefer TPROXY), force `TPROXY (mangle)`, or force `REDIRECT (nat)`.
-  - **No Redir & Proxy Drop Ports:** Bypass specific TCP/UDP ports/ranges (`TCP No Redir Ports`, `UDP No Redir Ports`, e.g. `22`, `500,4500`, or `1:65535`) and drop ports (`UDP Proxy Drop Ports` defaults to QUIC `443`; `TCP Proxy Drop Ports`).
-  - **Leak & Offload Toggles:** Toggle **Block IPv6 Traffic**, **Reject Private DNS (DoT Port 853)**, and **Disable Hardware Tether Offload**.
-- **Xray Settings:**
-  - Configure Xray **Log Level** and per-connection **Buffer Size (KiB)** (`policy.levels.0.bufferSize`).
-  - Toggle **Enable Traffic Sniffing**, **Override Destination Address** (`routeOnly=false` + **Excluded Domains**), and **Fragment** (`finalmask` TLS ClientHello / TCP segmentation with packet mode, lengths, delays, and maxSplit).
-- **Passwall Helper & Notifications:**
-  - Toggle **Enable Android Notifications** for lifecycle alerts (connected, stopped, watchdog restarts, geo/subscription updates, boot autostart skipped, and Hotspot/USB Tether IP alerts).
-  - Verify companion APK installation status via **Check Helper App** or trigger a test alert with **Send Test Notification**.
-
----
-
-### 10. Runtime Logs (`Logs` Tab)
-- Real-time output from `xray-core` and the `passwall-droid` background daemon with live line count badge and full untruncated scrolling output.
-- Useful for diagnosing TLS handshake issues, routing decisions, and DNS interception.
-- Tap **Download** to save full runtime logs as timestamped `.log` files to your device.
-- Tap **Clear** to wipe the log buffer.
-
----
-
-### 11. System & Resource Status (`Status` Tab)
-Real-time telemetry for the device and proxy processes:
-- **Active Proxy Node Connection:** Highlights the currently selected proxy server name, host, and port.
-- **Live Network Speed (In / Out):** Displays real-time download/upload rates, active WAN interface(s), and resettable session transfer totals.
-- **Device Battery:** Live battery percentage and charging status from the Android kernel.
-- **Passwall Module & Xray Core:** CPU utilization, physical memory usage (RSS), active PIDs, and interception mode (`TPROXY` or `REDIRECT`).
+### 10. Logs & Status (`Logs`, `Status`)
+- **Logs:** Full scrollable runtime logs with line count, `.log` download, and clear.
+- **Status:** Active node, live In/Out speed & resettable session totals, battery, CPU/RAM, PIDs, and interception mode.
 </details>
 
 ## Build & Versioning
 
 ```bash
 chmod +x build.sh
-
-# Default build (uses module.prop version, auto versionCode, auto APK build if Android SDK present):
 ./build.sh
 
-# Pass custom version, versionCode, Xray version, target, geo source, and APK build mode:
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
 ./build.sh v1.3.1 131
-
-# Or via environment variables (bundling FDeghy rules and skipping companion APK build):
 MOD_VERSION=v1.3.1 MOD_VERSION_CODE=131 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
-When pushing a Git tag (e.g. `git tag v1.3.1 && git push origin v1.3.1`), the GitHub Actions release workflow automatically derives `version` and `versionCode` (e.g. `131`), builds universal / ARM64 / ARMv7 Magisk/KernelSU ZIPs along with `XTLS/Xray-core`, `Chocolate4U/Iran-v2ray-rules` (or `FDeghy/Iran-v2ray-rules` / `Loyalsoldier/v2ray-rules-dat` via `workflow_dispatch`), and the `PasswallHelper.apk` companion app (`passwall-helper-<ver>.apk`), then publishes a GitHub Release with commit notes.
+Pushing a tag (e.g. `v1.3.1`) triggers GitHub Actions to build universal, ARM64, and ARMv7 ZIPs with `XTLS/Xray-core`, geo rules (`Chocolate4U` by default, or `FDeghy`/`Loyalsoldier` via `workflow_dispatch`), and `PasswallHelper.apk`.
 
 ## CLI Usage (ADB / Termux)
 
@@ -308,14 +193,13 @@ su -c passwall restore <backup.json>       # Restore backup bundle
 
 ## Donations & Support
 
-If Passwall Android is helpful to you, donations in **GRAM**, **USDT (TON)**, or **TON** via the **TON Network** are gratefully appreciated:
+TON (`GRAM`, `USDT (TON)`, `TON`):
 
-- **Network:** TON (`The Open Network`) — **GRAM**, **USDT (TON)**, **TON**
-- **TON Wallet Address:**
-  ```text
-  UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl
-  ```
-- **Quick Links:** [Send via Tonkeeper](https://app.tonkeeper.com/transfer/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl) | [View on Tonviewer](https://tonviewer.com/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl)
+```text
+UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl
+```
+
+[Send via Tonkeeper](https://app.tonkeeper.com/transfer/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl) | [View on Tonviewer](https://tonviewer.com/UQD6dwK0jcZuJfH-xMPu4HcnXru9xMKVIzTy_2oZZm-HZzCl)
 
 ## Author
 

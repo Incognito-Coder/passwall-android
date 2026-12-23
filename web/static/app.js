@@ -207,11 +207,11 @@ function syncGeoSourceSelection() {
   var switching = !!(instNorm && selected !== instNorm);
   if (hintEl) {
     if (switching && selected !== "custom") {
-      hintEl.innerHTML = "Selected <b>" + esc(geoSourceLabel(selected)) + "</b> (installed: " + esc(geoSourceLabel(instNorm)) + "). Tap <b>Switch &amp; Update Geo Files</b> to download and apply.";
-    } else if (selected !== "custom") {
-      hintEl.innerHTML = "Active preset: <b>" + esc(geoSourceLabel(selected)) + "</b>. Tap <b>Update Geo Files</b> to fetch the latest release.";
+      hintEl.className = "node-sub-prose mb-8";
+      hintEl.innerHTML = esc(geoSourceLabel(instNorm)) + " &rarr; <b>" + esc(geoSourceLabel(selected)) + "</b>";
     } else {
-      hintEl.innerHTML = "Using custom GeoIP / GeoSite URLs. Tap <b>Update Geo Files</b> to download.";
+      hintEl.className = "node-sub-prose mb-8 hidden";
+      hintEl.innerHTML = "";
     }
   }
   if (updBtn && !updBtn.disabled) {
@@ -2316,6 +2316,194 @@ function isSafeExternalURL(u) {
   return typeof u === "string" && /^https?:\/\//i.test(u);
 }
 
+function escHTMLAttr(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function applyInlineMarkdownStyles(s) {
+  s = s.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^a-zA-Z0-9])__([^_\n]+?)__(?=$|[^a-zA-Z0-9])/g, "$1<strong>$2</strong>");
+  s = s.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
+  s = s.replace(/\*([^*\n]+?)\*/g, "<em>$1</em>");
+  s = s.replace(/(^|[^a-zA-Z0-9])_([^_\n]+?)_(?=$|[^a-zA-Z0-9])/g, "$1<em>$2</em>");
+  return s;
+}
+
+function renderMarkdownInline(text) {
+  var tokens = [];
+  function pushToken(html) {
+    var idx = tokens.length;
+    tokens.push(html);
+    return "\x00" + idx + "\x00";
+  }
+
+  var s = esc(String(text || "").replace(/\x00/g, ""));
+
+  s = s.replace(/`([^`\n]+)`/g, function (_, code) {
+    return pushToken("<code>" + code + "</code>");
+  });
+
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/(?:(?!&lt;|&gt;)[^\s()])+)\)/g, function (full, label, mUrl) {
+    var rawUrl = mUrl.replace(/&amp;/g, "&");
+    if (!isSafeExternalURL(rawUrl)) return full;
+    return pushToken('<a href="' + escHTMLAttr(rawUrl) + '" target="_blank" rel="noopener noreferrer">' + applyInlineMarkdownStyles(label) + "</a>");
+  });
+
+  s = s.replace(/(https?:\/\/(?:(?!&lt;|&gt;)[^\s()])+)/g, function (mUrl) {
+    var trail = "";
+    while (/[.,;:!?]$/.test(mUrl)) {
+      trail = mUrl.charAt(mUrl.length - 1) + trail;
+      mUrl = mUrl.slice(0, -1);
+    }
+    var rawUrl = mUrl.replace(/&amp;/g, "&");
+    if (!isSafeExternalURL(rawUrl)) return mUrl + trail;
+    return pushToken('<a href="' + escHTMLAttr(rawUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(rawUrl) + "</a>") + trail;
+  });
+
+  s = applyInlineMarkdownStyles(s);
+
+  for (var pass = 0; pass < 4 && s.indexOf("\x00") !== -1; pass++) {
+    s = s.replace(/\x00(\d+)\x00/g, function (_, idx) {
+      var n = parseInt(idx, 10);
+      return (n >= 0 && n < tokens.length) ? tokens[n] : "";
+    });
+  }
+  return s;
+}
+
+function renderMarkdown(src) {
+  var lines = String(src || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\x00/g, "").split("\n");
+  var out = [];
+  var inCode = false;
+  var codeLines = [];
+  var listTag = "";
+  var paraLines = [];
+  var quoteLines = [];
+
+  function closePara() {
+    if (!paraLines.length) return;
+    var parts = [];
+    for (var p = 0; p < paraLines.length; p++) {
+      parts.push(renderMarkdownInline(paraLines[p]));
+    }
+    out.push("<p>" + parts.join("<br>") + "</p>");
+    paraLines = [];
+  }
+
+  function closeList() {
+    if (!listTag) return;
+    out.push("</" + listTag + ">");
+    listTag = "";
+  }
+
+  function closeQuote() {
+    if (!quoteLines.length) return;
+    var parts = [];
+    for (var q = 0; q < quoteLines.length; q++) {
+      parts.push(renderMarkdownInline(quoteLines[q]));
+    }
+    out.push("<blockquote>" + parts.join("<br>") + "</blockquote>");
+    quoteLines = [];
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+
+    if (inCode) {
+      if (/^\s*```/.test(line)) {
+        out.push("<pre><code>" + esc(codeLines.join("\n")) + "</code></pre>");
+        inCode = false;
+        codeLines = [];
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+
+    if (/^\s*```/.test(line)) {
+      closePara();
+      closeList();
+      closeQuote();
+      inCode = true;
+      codeLines = [];
+      continue;
+    }
+
+    if (/^\s*$/.test(line)) {
+      closePara();
+      closeList();
+      closeQuote();
+      continue;
+    }
+
+    var hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    if (hm) {
+      closePara();
+      closeList();
+      closeQuote();
+      var lvl = hm[1].length;
+      out.push("<h" + lvl + ">" + renderMarkdownInline(hm[2]) + "</h" + lvl + ">");
+      continue;
+    }
+
+    if (/^(?:\s*[-*_]){3,}\s*$/.test(line)) {
+      closePara();
+      closeList();
+      closeQuote();
+      out.push("<hr>");
+      continue;
+    }
+
+    var qm = /^\s*>\s?(.*)$/.exec(line);
+    if (qm) {
+      closePara();
+      closeList();
+      quoteLines.push(qm[1]);
+      continue;
+    }
+
+    var ulm = /^\s*[-*+]\s+(.+)$/.exec(line);
+    if (ulm) {
+      closePara();
+      closeQuote();
+      if (listTag !== "ul") {
+        closeList();
+        out.push("<ul>");
+        listTag = "ul";
+      }
+      out.push("<li>" + renderMarkdownInline(ulm[1]) + "</li>");
+      continue;
+    }
+
+    var olm = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (olm) {
+      closePara();
+      closeQuote();
+      if (listTag !== "ol") {
+        closeList();
+        out.push("<ol>");
+        listTag = "ol";
+      }
+      out.push("<li>" + renderMarkdownInline(olm[1]) + "</li>");
+      continue;
+    }
+
+    closeList();
+    closeQuote();
+    paraLines.push(line);
+  }
+
+  if (inCode) {
+    out.push("<pre><code>" + esc(codeLines.join("\n")) + "</code></pre>");
+  }
+  closePara();
+  closeList();
+  closeQuote();
+
+  return out.join("");
+}
+
 function formatAssetSizeShort(bytes) {
   var b = Number(bytes) || 0;
   if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
@@ -2409,10 +2597,10 @@ function applyUpdateUI(d) {
   }
   if (notesEl) {
     if (hasNotes) {
-      notesEl.textContent = d.release_notes;
+      notesEl.innerHTML = renderMarkdown(d.release_notes);
       notesEl.className = "update-notes";
     } else {
-      notesEl.textContent = "";
+      notesEl.innerHTML = "";
       notesEl.className = "update-notes hidden";
     }
   }
@@ -2462,9 +2650,9 @@ function applyNotifySettingsUI(d) {
   if (meta) {
     var pkg = d.helper_package || "com.incognito.notificationhelper";
     if (installed) {
-      meta.innerHTML = "Package: " + esc(pkg) + " (ready — ensure Notifications permission is allowed on Android 13+)";
+      meta.innerHTML = "Package: " + esc(pkg);
     } else {
-      meta.innerHTML = "Companion APK (" + esc(pkg) + ") not detected. Install PasswallHelper.apk from module release assets and open once.";
+      meta.innerHTML = "Not installed: " + esc(pkg);
     }
   }
 }

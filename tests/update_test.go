@@ -146,6 +146,48 @@ func TestCheckForUpdateAPIAndCaching(t *testing.T) {
 	assertContainsAll(t, "web.DashboardJS", web.DashboardJS, []string{
 		`function checkForUpdates(force)`,
 		`function applyUpdateUI(d)`,
+		`function renderMarkdown(src)`,
+		`function renderMarkdownInline(text)`,
+		`notesEl.innerHTML = renderMarkdown(d.release_notes)`,
 		`/api/update`,
 	})
+	assertContainsAll(t, "web.DashboardCSS", web.DashboardCSS, []string{
+		`.update-notes h1`,
+		`.update-notes ul`,
+		`.update-notes code`,
+		`.update-notes pre`,
+	})
+}
+
+func TestCheckForUpdateSkipsTLSVerification(t *testing.T) {
+	setupIsolatedTestEnv(t)
+
+	origURL := app.UpdateAPIURL
+	origVer := app.AppVersion
+	t.Cleanup(func() {
+		app.UpdateAPIURL = origURL
+		app.AppVersion = origVer
+		app.InvalidateUpdateCache()
+	})
+	app.AppVersion = "v1.3.1"
+	app.InvalidateUpdateCache()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"tag_name":     "v1.4.0",
+			"name":         "Passwall Android v1.4.0",
+			"html_url":     "https://github.com/Incognito-Coder/passwall-android/releases/tag/v1.4.0",
+			"published_at": "2026-12-24T10:00:00Z",
+		})
+	}))
+	defer srv.Close()
+	app.UpdateAPIURL = srv.URL
+
+	res := app.CheckForUpdate(true)
+	if res.Error != "" {
+		t.Fatalf("expected self-signed TLS update check to succeed, got error: %s", res.Error)
+	}
+	if !res.UpdateAvailable || res.LatestVersion != "v1.4.0" {
+		t.Fatalf("unexpected update result: %+v", res)
+	}
 }

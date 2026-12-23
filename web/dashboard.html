@@ -88,8 +88,7 @@
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Proxy Local Device (Localhost)</b>
-            <span class="node-sub-prose">Disable to proxy only hotspot &amp; tethered clients while local phone apps
-              use direct WAN.</span>
+            <span class="node-sub-prose">Off = hotspot &amp; USB only</span>
           </span>
           <span class="switch">
             <input id="localhostProxyChk" type="checkbox" onchange="toggleLocalhostProxy(this.checked)">
@@ -167,7 +166,7 @@
 
     <div id="p-nodes" class="card hidden">
       <div class="header">
-        <div class="panel-heading" style="margin-bottom:0">Subscriptions (Direct WAN Fetch)</div>
+        <div class="panel-heading" style="margin-bottom:0">Subscriptions</div>
         <button id="btnUpdateAllSubs" class="btn-blue btn-sm" type="button" onclick="updateAllSubs()">Update All</button>
       </div>
 
@@ -176,7 +175,7 @@
         <div id="subFormTitle" class="section-heading">Add Subscription</div>
         <div class="field-grid">
           <div>
-            <input id="subNameInput" type="text" placeholder="Name (optional, e.g. Primary)">
+            <input id="subNameInput" type="text" placeholder="Name (optional)">
           </div>
           <div>
             <select id="subAutoSel">
@@ -204,15 +203,13 @@
       <div class="meta-mono" id="subMeta">No subscriptions configured</div>
 
       <div class="section-divider">
-        <div class="panel-heading">Manual Import (URI / WireGuard .conf / Xray JSON)</div>
+        <div class="panel-heading">Manual Import</div>
         <textarea id="uriInput" class="textarea-sm"
           placeholder="vless:// | trojan:// | vmess:// | ss:// | hy2:// | wireguard:// | [Interface] ... | {&quot;protocol&quot;:&quot;wireguard&quot;,...}"></textarea>
         <button class="btn-green btn-full mb-12" type="button" onclick="importURI()">Import &amp; Connect</button>
 
         <div id="vlessInsecureAlert" class="alert-warn hidden">
-          <b>VLESS TLS/Encryption Warning:</b> Your active VLESS node has no TLS, Reality, or VLESS encryption on a
-          public address. Xray rejects this with <i>&quot;vless without TLS or other encryption is prohibited unless the
-            server address is a private IP or domain&quot;</i> unless the switcher below is enabled.
+          <b>VLESS Warning:</b> Active node has no TLS, Reality, or encryption on a public address.
           <div class="mt-6"><button class="btn-amber btn-sm" type="button" onclick="setAllowInsecureVless(true)">Enable
               Switcher &amp; Connect</button></div>
         </div>
@@ -220,8 +217,6 @@
         <label class="toggle-row mb-12">
           <span class="toggle-copy">
             <b>Ignore VLESS Without TLS / Encryption Error</b>
-            <span class="node-sub-prose">Bypass Xray&#39;s public unencrypted VLESS restriction via local bridge so
-              plain VLESS nodes work.</span>
           </span>
           <span class="switch">
             <input id="allowInsecureVlessChk" type="checkbox" onchange="toggleAllowInsecureVless(this.checked)">
@@ -245,10 +240,7 @@
 
     <div id="p-clients" class="card hidden">
       <div class="header">
-        <div>
-          <div class="panel-heading" style="margin-bottom:2px">Tethered Clients (Hotspot &amp; USB)</div>
-          <div class="node-sub-prose" style="margin-top:0">Live device discovery via interfaces, ARP, neighbor cache, DHCP leases, and hostapd.</div>
-        </div>
+        <div class="panel-heading" style="margin-bottom:0">Tethered Clients</div>
         <div class="row">
           <span id="clientsScannedAt" class="badge-ver">Not scanned</span>
           <button id="btnFlushClients" class="btn-amber btn-sm" type="button" onclick="flushClients()">Flush Not Connected</button>
@@ -288,14 +280,10 @@
 
     <div id="p-dns" class="card hidden">
       <div class="panel-heading">DNS Configuration</div>
-      <div class="meta">Internal Xray DNS resolver for phone &amp; tethered devices. Direct DNS resolves proxy node
-        domains and domestic traffic; Remote DNS handles proxied/blocked sites.</div>
 
       <label class="toggle-row mb-12">
         <span class="toggle-copy">
           <b>DNS Redirect</b>
-          <span class="node-sub-prose">Hijack port 53 DNS requests from phone &amp; tethered devices to Xray internal
-            DNS (and block DoT port 853). Disable to let system/client DNS bypass interception.</span>
         </span>
         <span class="switch">
           <input id="dnsRedirectChk" type="checkbox" checked>
@@ -305,7 +293,7 @@
 
       <div class="split-2 mb-10">
         <div class="section-box" style="margin-bottom:0">
-          <div class="section-heading">Remote DNS (Proxied / Foreign)</div>
+          <div class="section-heading">Remote DNS</div>
           <input id="dnsRemoteInput" type="text" placeholder="tcp://1.1.1.1">
           <div class="chip-row">
             <button class="btn-sm" type="button" onclick="setDNSField('dnsRemoteInput','tcp://1.1.1.1')">1.1.1.1
@@ -320,14 +308,14 @@
           </div>
           <div class="field-lbl">Remote Query Strategy</div>
           <select id="dnsRemoteStrategySel" style="margin-bottom:0">
-            <option value="UseIPv4">UseIPv4 (Recommended - IPv4 A records only)</option>
-            <option value="UseIP">UseIP (Both IPv4 and IPv6)</option>
-            <option value="UseIPv6">UseIPv6 (IPv6 AAAA records only)</option>
+            <option value="UseIPv4">UseIPv4 (Recommended)</option>
+            <option value="UseIP">UseIP</option>
+            <option value="UseIPv6">UseIPv6</option>
           </select>
         </div>
 
         <div class="section-box" style="margin-bottom:0">
-          <div class="section-heading">Direct DNS (Domestic / Node Resolution)</div>
+          <div class="section-heading">Direct DNS</div>
           <input id="dnsDirectInput" type="text" placeholder="1.1.1.1">
           <div class="chip-row">
             <button class="btn-sm" type="button" onclick="setDNSField('dnsDirectInput','1.1.1.1')">1.1.1.1
@@ -343,9 +331,9 @@
           </div>
           <div class="field-lbl">Direct Query Strategy</div>
           <select id="dnsDirectStrategySel" style="margin-bottom:0">
-            <option value="UseIPv4">UseIPv4 (Recommended - Prevents IPv6 timeouts)</option>
-            <option value="UseIP">UseIP (Both IPv4 and IPv6)</option>
-            <option value="UseIPv6">UseIPv6 (IPv6 AAAA records only)</option>
+            <option value="UseIPv4">UseIPv4 (Recommended)</option>
+            <option value="UseIP">UseIP</option>
+            <option value="UseIPv6">UseIPv6</option>
           </select>
         </div>
       </div>
@@ -354,36 +342,30 @@
     </div>
 
     <div id="p-geo" class="card hidden">
-      <div class="panel-heading">Geo Routing &amp; Rules Settings</div>
-      <div class="meta">Configure Xray Domain Strategy &amp; Matcher, Geosite/GeoIP rule policies for Rule Mode, custom
-        routing lists, and Geo database updates.</div>
+      <div class="panel-heading">Geo Routing &amp; Rules</div>
 
       <div class="split-2 mb-12">
         <div class="section-box" style="margin-bottom:0">
           <div class="section-heading">Routing Strategy &amp; Matcher</div>
           <div class="field-lbl">Domain Strategy</div>
           <select id="geoDomainStrategySel">
-            <option value="AsIs">AsIs (Route by domain/sniffing only)</option>
-            <option value="IPIfNonMatch">IPIfNonMatch (Resolve IP if no domain rule matches)</option>
-            <option value="IPOnDemand">IPOnDemand (Resolve IP before matching IP rules)</option>
+            <option value="AsIs">AsIs</option>
+            <option value="IPIfNonMatch">IPIfNonMatch</option>
+            <option value="IPOnDemand">IPOnDemand</option>
           </select>
-          <div class="field-lbl">Domain matcher</div>
-          <select id="geoDomainMatcherSel">
-            <option value="hybrid">hybrid (Balanced MPH + Trie)</option>
-            <option value="linear">linear (Lower RAM linear scan)</option>
+          <div class="field-lbl">Domain Matcher</div>
+          <select id="geoDomainMatcherSel" style="margin-bottom:0">
+            <option value="hybrid">hybrid</option>
+            <option value="linear">linear</option>
           </select>
-          <div class="node-sub-prose">Matches OpenWrt Passwall 2 Xray routing options: controls
-            <code>routing.domainStrategy</code> and <code>routing.domainMatcher</code>.</div>
         </div>
 
         <div class="section-box" style="margin-bottom:0">
-          <div class="section-heading">Built-in Rule Policies (Rule Mode)</div>
+          <div class="section-heading">Built-in Rule Policies</div>
 
           <label class="toggle-row">
             <span class="toggle-copy">
               <b>Bypass Iran Domestic Traffic</b>
-              <span class="node-sub-prose">Routes <code>domain:ir</code>, <code>geosite:ir</code>,
-                <code>geosite:category-ir</code>, and <code>geoip:ir</code> direct WAN.</span>
             </span>
             <span class="switch">
               <input id="geoBypassIranChk" type="checkbox">
@@ -394,7 +376,6 @@
           <label class="toggle-row">
             <span class="toggle-copy">
               <b>Bypass China Traffic</b>
-              <span class="node-sub-prose">Directly routes <code>geosite:cn</code> and <code>geoip:cn</code>.</span>
             </span>
             <span class="switch">
               <input id="geoBypassCNChk" type="checkbox">
@@ -405,7 +386,6 @@
           <label class="toggle-row">
             <span class="toggle-copy">
               <b>Block Ads &amp; Tracking</b>
-              <span class="node-sub-prose">Drops queries matching <code>geosite:category-ads-all</code>.</span>
             </span>
             <span class="switch">
               <input id="geoBlockAdsChk" type="checkbox">
@@ -416,34 +396,32 @@
       </div>
 
       <div class="panel-heading">Custom Routing Lists</div>
-      <div class="meta">One entry per line. Supports domains (<code>example.com</code>, <code>domain:ir</code>),
-        geosite tags (<code>geosite:google</code>), IP addresses (<code>1.2.3.4</code>), CIDRs (<code>10.0.0.0/8</code>),
-        or geoip tags (<code>geoip:telegram</code>).</div>
+      <div class="meta">One entry per line.</div>
 
       <div class="rule-cols">
         <div class="rule-card rule-card-direct">
-          <div class="field-lbl field-lbl-direct">Direct / Bypass Domains (Direct WAN)</div>
+          <div class="field-lbl field-lbl-direct">Direct Domains</div>
           <textarea id="geoDirectDomains" class="textarea-md"
             placeholder="domain:ir&#10;geosite:category-media-ir&#10;mybank.com"></textarea>
-          <div class="field-lbl field-lbl-direct">Direct / Bypass IPs &amp; CIDRs (Direct WAN)</div>
+          <div class="field-lbl field-lbl-direct">Direct IPs &amp; CIDRs</div>
           <textarea id="geoDirectIPs" class="textarea-md" style="margin-bottom:0"
             placeholder="geoip:ir&#10;192.168.0.0/16&#10;10.0.0.0/8"></textarea>
         </div>
 
         <div class="rule-card rule-card-proxy">
-          <div class="field-lbl field-lbl-proxy">Force Proxy Domains (Route through Node)</div>
+          <div class="field-lbl field-lbl-proxy">Force Proxy Domains</div>
           <textarea id="geoProxyDomains" class="textarea-md"
             placeholder="geosite:google&#10;geosite:telegram&#10;domain:youtube.com"></textarea>
-          <div class="field-lbl field-lbl-proxy">Force Proxy IPs &amp; CIDRs (Route through Node)</div>
+          <div class="field-lbl field-lbl-proxy">Force Proxy IPs &amp; CIDRs</div>
           <textarea id="geoProxyIPs" class="textarea-md" style="margin-bottom:0"
             placeholder="geoip:telegram&#10;91.108.4.0/22"></textarea>
         </div>
 
         <div class="rule-card rule-card-block">
-          <div class="field-lbl field-lbl-block">Block Domains (Blackhole)</div>
+          <div class="field-lbl field-lbl-block">Block Domains</div>
           <textarea id="geoBlockDomains" class="textarea-md"
             placeholder="geosite:category-ads&#10;domain:adservice.google.com"></textarea>
-          <div class="field-lbl field-lbl-block">Block IPs &amp; CIDRs (Blackhole)</div>
+          <div class="field-lbl field-lbl-block">Block IPs &amp; CIDRs</div>
           <textarea id="geoBlockIPs" class="textarea-md" style="margin-bottom:0"
             placeholder="198.51.100.99&#10;geoip:phishing"></textarea>
         </div>
@@ -476,7 +454,7 @@
         </div>
 
         <div class="section-box" style="margin-bottom:0">
-          <div class="section-heading">Geo Ruleset Source (Switch Provider)</div>
+          <div class="section-heading">Geo Ruleset Source</div>
           <select id="geoSourceSel" onchange="onGeoSourceSelect(this.value)">
             <option value="chocolate4u">Iran Rules — Chocolate4U/Iran-v2ray-rules</option>
             <option value="fdeghy">Iran Rules — FDeghy/Iran-v2ray-rules</option>
@@ -491,8 +469,7 @@
             <button id="geoPreset-loyalsoldier" class="btn-sm" type="button"
               onclick="setGeoPreset('loyalsoldier')">Loyalsoldier (Global)</button>
           </div>
-          <div id="geoSourceHint" class="node-sub-prose mb-8">Choose a preset or enter custom URLs, then tap Update Geo
-            Files to download and switch.</div>
+          <div id="geoSourceHint" class="node-sub-prose mb-8 hidden"></div>
 
           <div class="field-lbl">GeoIP Download URL</div>
           <input id="geoIpUrlInput" type="text" oninput="syncGeoSourceSelection()"
@@ -517,10 +494,7 @@
 
       <div class="section-divider" id="geoviewSection">
         <div class="header">
-          <div>
-            <div class="panel-heading" style="margin-bottom:2px">Geoview (.dat Browser &amp; Lookup)</div>
-            <div class="node-sub-prose" style="margin-top:0">Browse categories in <code>geosite.dat</code> / <code>geoip.dat</code>, test where a domain or IP matches, and add rules directly.</div>
-          </div>
+          <div class="panel-heading" style="margin-bottom:0">Geoview</div>
           <div class="row">
             <span id="geoviewMetaBadge" class="badge-ver">Not loaded</span>
             <button id="btnGeoviewReload" class="btn-sm" type="button" onclick="loadGeoviewTags(true)">Refresh</button>
@@ -581,12 +555,12 @@
     </div>
 
     <div id="p-apps" class="card hidden">
-      <div class="panel-heading">Per-App Split Tunneling (Hotspot always proxied)</div>
+      <div class="panel-heading">Per-App Split Tunneling</div>
       <div class="field-grid">
         <div>
           <select id="appModeSel">
-            <option value="bypass">Bypass Selected Apps (Proxy all others)</option>
-            <option value="proxy">Proxy Only Selected Apps (Bypass all others)</option>
+            <option value="bypass">Bypass Selected Apps</option>
+            <option value="proxy">Proxy Only Selected Apps</option>
           </select>
         </div>
         <div>
@@ -601,8 +575,6 @@
     <div id="p-config" class="card hidden">
       <div class="section-box">
         <div class="panel-heading">Backup &amp; Restore</div>
-        <div class="meta">Export or restore all Passwall settings (nodes, subscriptions, DNS, geo rules, split
-          tunneling, VLESS switcher, and base config.json).</div>
         <div class="row mb-8">
           <button id="btnDownloadBackup" class="btn-blue" type="button" onclick="downloadBackup()">Download Backup
             (.json)</button>
@@ -617,7 +589,7 @@
         </div>
         <div id="backupJsonWrap" class="hidden">
           <textarea id="backupJsonBox" class="textarea-lg"
-            placeholder="Backup JSON content will appear here when viewing, or paste backup JSON here to restore..."></textarea>
+            placeholder="Paste backup JSON here..."></textarea>
         </div>
       </div>
 
@@ -632,12 +604,10 @@
 
     <div id="p-settings" class="card hidden">
       <div class="panel-heading">Delay Settings</div>
-      <div class="meta">Configure daemon watchdog monitoring, startup boot delay, and automatic stop/start/restart schedules.</div>
 
       <label class="toggle-row mb-12">
         <span class="toggle-copy">
           <b>Open and close Daemon</b>
-          <span class="node-sub-prose">Keep background watchdog active to restore flushed netfilter rules and automatically restart Xray if it exits unexpectedly.</span>
         </span>
         <span class="switch">
           <input id="delayStartDaemonChk" type="checkbox" checked>
@@ -646,9 +616,8 @@
       </label>
 
       <div class="section-box">
-        <div class="field-lbl">Delay Start</div>
-        <input id="delayStartInput" type="number" min="0" max="86400" step="1" value="0" placeholder="60" style="margin-bottom:4px">
-        <div class="node-sub-prose mb-10" style="margin-top:0">Units:seconds (0 disables extra boot delay)</div>
+        <div class="field-lbl">Delay Start (seconds, 0 = off)</div>
+        <input id="delayStartInput" type="number" min="0" max="86400" step="1" value="0" placeholder="60">
 
         <div class="field-grid">
           <div>
@@ -723,13 +692,12 @@
 
       <div class="section-box">
         <div class="panel-heading">Forwarding Settings</div>
-        <div class="meta">Configure Netfilter interception mode, bypassed ports, dropped ports (QUIC), and IPv6 / DoT leak prevention.</div>
 
-        <div class="field-lbl">Proxy Method (TCP / UDP Interception)</div>
+        <div class="field-lbl">Proxy Method</div>
         <select id="fwdProxyMethodSel">
-          <option value="auto">Auto (Prefer TPROXY, fallback REDIRECT)</option>
-          <option value="tproxy">TPROXY (mangle + UDP support)</option>
-          <option value="redirect">REDIRECT (nat TCP compatibility)</option>
+          <option value="auto">Auto</option>
+          <option value="tproxy">TPROXY</option>
+          <option value="redirect">REDIRECT</option>
         </select>
 
         <div class="split-2 mb-10">
@@ -771,12 +739,9 @@
           </div>
         </div>
 
-        <div class="node-sub-prose mb-8" style="margin-top:0">Use <code>disable</code>, <code>1:65535</code>, or comma-separated ports/ranges (e.g. <code>22,443,1000:2000</code>).</div>
-
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Block IPv6 Traffic</b>
-            <span class="node-sub-prose">Disable kernel IPv6 and reject IPv6 outbound/forward packets to prevent IPv6 leaks.</span>
           </span>
           <span class="switch">
             <input id="fwdBlockIpv6Chk" type="checkbox" checked>
@@ -787,7 +752,6 @@
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Reject Private DNS (DoT Port 853)</b>
-            <span class="node-sub-prose">Block TCP/UDP port 853 when DNS Redirect is enabled so Android Private DNS falls back cleanly.</span>
           </span>
           <span class="switch">
             <input id="fwdBlockDotChk" type="checkbox" checked>
@@ -797,8 +761,7 @@
 
         <label class="toggle-row">
           <span class="toggle-copy">
-            <b>Disable Hardware Tether Offload</b>
-            <span class="node-sub-prose">Required on Android 12+ so hotspot and USB tethering packets pass through Netfilter proxy chains.</span>
+            <b>Disable Hardware Tether Offload (Android 12+)</b>
           </span>
           <span class="switch">
             <input id="fwdDisableOffloadChk" type="checkbox" checked>
@@ -811,7 +774,6 @@
 
       <div class="section-box">
         <div class="panel-heading">Xray Settings</div>
-        <div class="meta">Configure Xray-core log level, connection buffer size, traffic sniffing destination override, and TLS fragmentation.</div>
 
         <div class="field-grid">
           <div>
@@ -834,7 +796,6 @@
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Enable Traffic Sniffing</b>
-            <span class="node-sub-prose">Sniff HTTP Host, TLS SNI, and QUIC metadata on proxy inbounds for domain-aware routing rules.</span>
           </span>
           <span class="switch">
             <input id="xraySniffingChk" type="checkbox" checked onchange="syncXraySettingsVisibility()">
@@ -845,7 +806,6 @@
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Override Destination Address</b>
-            <span class="node-sub-prose">Replace destination IP with sniffed domain (sets routeOnly=false); otherwise use sniffed domain for routing only.</span>
           </span>
           <span class="switch">
             <input id="xrayOverrideDestChk" type="checkbox" onchange="syncXraySettingsVisibility()">
@@ -854,14 +814,13 @@
         </label>
 
         <div id="xrayExcludedDomainsWrap" class="hidden mt-6">
-          <div class="field-lbl">Excluded Domains (one per line)</div>
+          <div class="field-lbl">Excluded Domains</div>
           <textarea id="xrayExcludedDomainsBox" class="textarea-md" rows="3" placeholder="example.org&#10;geosite:cn"></textarea>
         </div>
 
         <label class="toggle-row">
           <span class="toggle-copy">
             <b>Fragment (TLS ClientHello / TCP Split)</b>
-            <span class="node-sub-prose">Apply Xray <code>finalmask</code> TCP fragmentation to TCP-based proxy nodes to bypass SNI inspection.</span>
           </span>
           <span class="switch">
             <input id="xrayFragmentChk" type="checkbox" onchange="syncXraySettingsVisibility()">
@@ -903,17 +862,13 @@
 
       <div class="section-divider" id="notifySettingsSection">
         <div class="header">
-          <div>
-            <div class="panel-heading" style="margin-bottom:2px">Passwall Helper &amp; Notifications</div>
-            <div class="node-sub-prose" style="margin-top:0">Send native Android status notifications for connection changes, crashes, and geo/subscription updates via the companion APK (<code>com.incognito.notificationhelper</code>) and <code>/system/bin/notify</code>.</div>
-          </div>
+          <div class="panel-heading" style="margin-bottom:0">Passwall Helper &amp; Notifications</div>
           <span id="notifyHelperBadge" class="badge-ver">Checking...</span>
         </div>
 
         <label class="toggle-row mb-10">
           <span class="toggle-copy">
             <b>Enable Android Notifications</b>
-            <span class="node-sub-prose">Push lifecycle alerts (connected, stopped, watchdog restarts, geo updates) when the Passwall Helper app is installed and granted notification permission.</span>
           </span>
           <span class="switch">
             <input id="notifyEnabledChk" type="checkbox" checked onchange="saveNotifySettings(this.checked)">
@@ -921,7 +876,7 @@
           </span>
         </label>
 
-        <div id="notifyHelperMeta" class="meta-mono mb-10">Checking Passwall Helper companion APK...</div>
+        <div id="notifyHelperMeta" class="meta-mono mb-10">Checking...</div>
 
         <div class="row">
           <button id="btnSendTestNotify" class="btn-blue flex-1" type="button" onclick="sendTestNotification()">Send Test Notification</button>
@@ -931,14 +886,11 @@
 
       <div class="section-divider" id="updateCheckSection">
         <div class="header">
-          <div>
-            <div class="panel-heading" style="margin-bottom:2px">Software Update (GitHub)</div>
-            <div class="node-sub-prose" style="margin-top:0">Check latest release from <code>Incognito-Coder/passwall-android</code> (uses direct WAN first with active proxy fallback).</div>
-          </div>
+          <div class="panel-heading" style="margin-bottom:0">Software Update (GitHub)</div>
           <span id="updateStatusBadge" class="badge-ver">Not checked</span>
         </div>
 
-        <div id="updateMeta" class="meta-mono mb-10">Checking repository release status...</div>
+        <div id="updateMeta" class="meta-mono mb-10">Checking...</div>
 
         <div id="updateDetailsWrap" class="hidden mb-10">
           <div id="updateAssetsList" class="update-assets mb-8"></div>
@@ -1120,7 +1072,7 @@
             <div class="field-lbl">Allowed IPs (comma-separated, optional)</div>
             <input id="editNodeWgAllowedIPs" type="text" placeholder="0.0.0.0/0, ::/0">
             <label class="chk-inline"><input id="editNodeWgNoKernelTun" type="checkbox" checked> <span>Use Userspace
-                Netstack (noKernelTun - recommended on Android)</span></label>
+                Netstack (noKernelTun)</span></label>
           </div>
         </div>
 
@@ -1254,8 +1206,7 @@
                   <input id="editNodePinnedSha256" type="text" placeholder="Optional SHA256">
                 </div>
               </div>
-              <label class="chk-inline"><input id="editNodeAllowInsecure" type="checkbox"> <span>Allow Insecure TLS
-                  (skip certificate verification)</span></label>
+              <label class="chk-inline"><input id="editNodeAllowInsecure" type="checkbox"> <span>Allow Insecure TLS</span></label>
             </div>
 
             <div id="editSecRealityOnly" class="hidden">
@@ -1285,14 +1236,14 @@
       </div>
 
       <div id="editPaneUri" class="hidden">
-        <div class="field-lbl">Import / Replace from Share URI, WireGuard .conf, or JSON</div>
+        <div class="field-lbl">Import URI / .conf / JSON</div>
         <textarea id="editNodeURI" class="textarea-md"
           placeholder="vless://... | trojan://... | vmess://... | ss://... | hy2://... | wireguard://... | [Interface] ..."></textarea>
         <div class="row mb-12">
           <button class="btn-blue btn-sm" type="button" onclick="loadEditURIIntoForm()">Parse URI into Editor</button>
         </div>
         <div class="field-lbl">Export Share URI</div>
-        <input id="editNodeExportURI" type="text" readonly placeholder="Click Generate URI below">
+        <input id="editNodeExportURI" type="text" readonly placeholder="Share URI">
         <div class="row mb-8">
           <button class="btn-sm" type="button" onclick="generateExportURI()">Generate URI</button>
           <button class="btn-blue btn-sm" type="button" onclick="copyExportURI()">Copy URI</button>
