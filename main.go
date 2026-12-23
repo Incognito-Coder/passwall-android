@@ -8,7 +8,7 @@ import (
 
 // Overridden at build time via -ldflags in build.sh.
 var (
-	AppVersion       = "v1.3.1"
+	AppVersion       = "v1.3.2"
 	DefaultGeoSource = "chocolate4u"
 )
 

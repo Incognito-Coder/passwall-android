@@ -163,11 +163,11 @@ chmod +x build.sh
 ./build.sh
 
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.3.1 131
-MOD_VERSION=v1.3.1 MOD_VERSION_CODE=131 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+./build.sh v1.3.2 132
+MOD_VERSION=v1.3.2 MOD_VERSION_CODE=132 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
-Pushing a tag (e.g. `v1.3.1`) triggers GitHub Actions to build universal, ARM64, and ARMv7 ZIPs with `XTLS/Xray-core`, geo rules (`Chocolate4U` by default, or `FDeghy`/`Loyalsoldier` via `workflow_dispatch`), and `PasswallHelper.apk`.
+Pushing a tag (e.g. `v1.3.2`) triggers GitHub Actions to build universal, ARM64, and ARMv7 ZIPs with `XTLS/Xray-core`, geo rules (`Chocolate4U` by default, or `FDeghy`/`Loyalsoldier` via `workflow_dispatch`), and `PasswallHelper.apk`.
 
 ## CLI Usage (ADB / Termux)
 

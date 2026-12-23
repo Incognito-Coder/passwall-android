@@ -185,13 +185,13 @@ chmod +x build.sh
 ./build.sh
 
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.3.1 131
-MOD_VERSION=v1.3.1 MOD_VERSION_CODE=131 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+./build.sh v1.3.2 132
+MOD_VERSION=v1.3.2 MOD_VERSION_CODE=132 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
 ```
 
 </div>
 
-ارسال تگ (مثلاً `v1.3.1`) باعث اجرای خودکار GitHub Actions و انتشار فایل‌های Universal / ARMv7 / ARM64 به همراه Xray، دیتابیس‌های ژئو و `PasswallHelper.apk` می‌شود.
+ارسال تگ (مثلاً `v1.3.2`) باعث اجرای خودکار GitHub Actions و انتشار فایل‌های Universal / ARMv7 / ARM64 به همراه Xray، دیتابیس‌های ژئو و `PasswallHelper.apk` می‌شود.
 
 ---
 

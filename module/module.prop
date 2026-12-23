@@ -1,6 +1,6 @@
 id=passwall-android
 name=Passwall Transparent Proxy (Xray)
-version=v1.3.1
-versionCode=131
+version=v1.3.2
+versionCode=132
 author=Incognito-Coder
 description=OpenWrt Passwall-style transparent proxy for wlan, hotspot & NAT with Web UI (Android 6-17, ARMv7/ARM64).
