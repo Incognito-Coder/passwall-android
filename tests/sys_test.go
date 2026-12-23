@@ -37,6 +37,17 @@ func TestCappedLogWriter(t *testing.T) {
 	if string(content) != string(msg) {
 		t.Errorf("expected %q, got %q", string(msg), string(content))
 	}
+
+	if err := writer.Reset(); err != nil {
+		t.Fatalf("reset failed: %v", err)
+	}
+	contentAfterReset, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log after reset failed: %v", err)
+	}
+	if len(contentAfterReset) != 0 {
+		t.Errorf("expected empty log after reset, got %q", string(contentAfterReset))
+	}
 }
 
 func TestWriteSysctlOptimization(t *testing.T) {

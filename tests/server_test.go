@@ -358,8 +358,44 @@ func TestApiLogsDownload(t *testing.T) {
 	})
 
 	compactedCSS := compactCSSForTest(web.DashboardCSS)
-	if !strings.Contains(compactedCSS, "pre{") || !strings.Contains(compactedCSS, "max-height:none") {
-		t.Errorf("expected pre style to allow full height (max-height:none) in web.DashboardCSS")
+	if !strings.Contains(compactedCSS, "pre{") || !strings.Contains(compactedCSS, "overflow-y:auto") || !strings.Contains(compactedCSS, "max-height:460px") || !strings.Contains(compactedCSS, "max-height:min(65vh,520px)") {
+		t.Errorf("expected pre style to be vertically scrollable with bounded max-height in web.DashboardCSS")
+	}
+
+	// Verify stop, start, and restart actions flush previous log entries.
+	_ = os.WriteFile(app.LogFile, []byte("stale-before-stop\n"), 0644)
+	recStop := httptest.NewRecorder()
+	mux.ServeHTTP(recStop, httptest.NewRequest(http.MethodPost, "/api/control", strings.NewReader(`{"action":"stop"}`)))
+	if recStop.Code != http.StatusOK {
+		t.Fatalf("POST /api/control stop returned %d: %s", recStop.Code, recStop.Body.String())
+	}
+	if afterStop, _ := os.ReadFile(app.LogFile); strings.Contains(string(afterStop), "stale-before-stop") {
+		t.Errorf("expected stop to flush stale logs, got %q", string(afterStop))
+	}
+
+	_ = os.WriteFile(app.LogFile, []byte("stale-before-start\n"), 0644)
+	recStart := httptest.NewRecorder()
+	mux.ServeHTTP(recStart, httptest.NewRequest(http.MethodPost, "/api/control", strings.NewReader(`{"action":"start"}`)))
+	if afterStart, _ := os.ReadFile(app.LogFile); strings.Contains(string(afterStart), "stale-before-start") {
+		t.Errorf("expected start to flush stale logs, got %q", string(afterStart))
+	}
+	_ = os.WriteFile(app.LogFile, []byte("stale-before-restart\n"), 0644)
+	recRestart := httptest.NewRecorder()
+	mux.ServeHTTP(recRestart, httptest.NewRequest(http.MethodPost, "/api/control", strings.NewReader(`{"action":"restart"}`)))
+	if afterRestart, _ := os.ReadFile(app.LogFile); strings.Contains(string(afterRestart), "stale-before-restart") {
+		t.Errorf("expected restart to flush stale logs, got %q", string(afterRestart))
+	}
+	app.StopProxyEngine()
+
+	// Verify DELETE /api/logs clears via FlushLogs.
+	_ = os.WriteFile(app.LogFile, []byte("stale-before-delete\n"), 0644)
+	recDel := httptest.NewRecorder()
+	mux.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/logs", nil))
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/logs returned %d: %s", recDel.Code, recDel.Body.String())
+	}
+	if afterDel, _ := os.ReadFile(app.LogFile); len(afterDel) != 0 {
+		t.Errorf("expected empty log after DELETE /api/logs, got %q", string(afterDel))
 	}
 }
 

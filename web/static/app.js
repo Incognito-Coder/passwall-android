@@ -696,8 +696,14 @@ function escAttr(s) {
 function ctrl(action) {
   showMsg("Executing " + action + "...");
   req("POST", "/api/control", { action: action }, function (code, text) {
-    if (code === 200) { showMsg("Action " + action + " completed."); }
-    else { showMsg("Error: " + text); }
+    if (code === 200) {
+      showMsg("Action " + action + " completed.");
+      lastRenderedLogText = null;
+      var logsPanel = document.getElementById("p-logs");
+      if (logsPanel && logsPanel.className === "card") { loadLogs(); }
+    } else {
+      showMsg("Error: " + text);
+    }
     refreshStatus();
   });
 }
@@ -1100,6 +1106,9 @@ function loadLogs() {
       return;
     }
     if (text === lastRenderedLogText) return;
+    var wasInitial = (lastRenderedLogText === null);
+    var prevLen = lastRenderedLogText ? lastRenderedLogText.length : 0;
+    var nearBottom = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 40);
     lastRenderedLogText = text;
     if (badge) {
       if (!text || text === "No logs yet.") {
@@ -1110,7 +1119,12 @@ function loadLogs() {
         badge.textContent = count + " line" + (count === 1 ? "" : "s");
       }
     }
-    if (box) box.textContent = text;
+    if (box) {
+      box.textContent = text;
+      if (wasInitial || nearBottom || text.length < prevLen) {
+        box.scrollTop = box.scrollHeight;
+      }
+    }
   });
 }
 

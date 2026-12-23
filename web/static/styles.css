@@ -863,8 +863,11 @@ pre {
   font-size: 11px;
   color: var(--text-secondary);
   overflow-x: auto;
-  max-height: none;
+  overflow-y: auto;
+  max-height: 460px;
+  max-height: min(65vh, 520px);
   min-height: 220px;
+  -webkit-overflow-scrolling: touch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;

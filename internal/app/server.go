@@ -1610,7 +1610,7 @@ func handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 
 func handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
-		_ = os.WriteFile(LogFile, []byte(""), 0644)
+		FlushLogs()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
 		return
 	}

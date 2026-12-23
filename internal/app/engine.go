@@ -759,6 +759,17 @@ func SuperviseXray(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	}
 }
 
+// FlushLogs truncates LogFile safely via LogSink to clear stale runtime log entries.
+func FlushLogs() {
+	if LogSink != nil && LogSink.Path() == LogFile {
+		_ = LogSink.Reset()
+		return
+	}
+	if strings.TrimSpace(LogFile) != "" {
+		_ = os.WriteFile(LogFile, []byte(""), 0644)
+	}
+}
+
 // StartProxyEngine configures kernel/iptables rules, writes runtime JSON, and launches SuperviseXray.
 func StartProxyEngine() error {
 	cancelStartupDelay()
@@ -769,6 +780,7 @@ func StartProxyEngine() error {
 		return nil
 	}
 
+	FlushLogs()
 	CleanupIptables()
 	st := LoadState()
 	useTproxy = resolveEffectiveTproxy(st)
@@ -821,6 +833,7 @@ func StopProxyEngine() {
 	if !engineActive {
 		CleanupIptables()
 		CleanupPolicyRouting()
+		FlushLogs()
 		return
 	}
 
@@ -830,6 +843,7 @@ func StopProxyEngine() {
 	CleanupIptables()
 	CleanupPolicyRouting()
 	engineActive = false
+	FlushLogs()
 	log.Println("[passwall-droid] proxy engine stopped")
 	notifyAsync("engine_stop", 0,
 		"Passwall Stopped",

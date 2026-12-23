@@ -42,7 +42,9 @@ func RunCLIAction(action string, args []string) bool {
 
 	switch action {
 	case "stop":
+		wasRunning := false
 		if pid, ok := isRunning(); ok {
+			wasRunning = true
 			p, _ := os.FindProcess(pid)
 			_ = p.Signal(syscall.SIGTERM)
 			for i := 0; i < 20; i++ {
@@ -59,6 +61,9 @@ func RunCLIAction(action string, args []string) bool {
 		SyncPersistentConfigs()
 		if err := SetServiceEnabled(false); err != nil {
 			fmt.Printf("Warning: failed saving stopped state: %v\n", err)
+		}
+		if !wasRunning {
+			FlushLogs()
 		}
 		fmt.Println("Stopped passwall-droid.")
 		return true

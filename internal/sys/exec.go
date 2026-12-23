@@ -53,6 +53,21 @@ func (w *CappedLogWriter) Write(p []byte) (int, error) {
 	return f.Write(p)
 }
 
+// Reset truncates the log file safely, flushing all previously recorded entries.
+func (w *CappedLogWriter) Reset() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if strings.TrimSpace(w.path) == "" {
+		return nil
+	}
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
 // RunCmd executes an external binary and returns an error annotated with trimmed combined output on failure.
 func RunCmd(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
