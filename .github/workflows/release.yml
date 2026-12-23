@@ -90,7 +90,18 @@ jobs:
           INPUT_MOD_VER: ${{ github.event.inputs.module_version }}
           INPUT_MOD_CODE: ${{ github.event.inputs.module_version_code }}
           GEO_SOURCE: ${{ github.event.inputs.geo_source || 'chocolate4u' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KS_FILE="${{ runner.temp }}/passwall-helper.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            export PASSWALL_KEYSTORE_FILE="$KS_FILE"
+            echo "Using persistent signing keystore from repository secrets."
+          fi
+
           if [ -n "$INPUT_MOD_VER" ]; then
             MOD_VER="$INPUT_MOD_VER"
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then

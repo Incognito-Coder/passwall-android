@@ -241,6 +241,9 @@ func TestAPINotifyEndpointsAndModuleFiles(t *testing.T) {
 		`install -r -S`,
 		`/data/local/tmp/`,
 		`.helper_installed`,
+		`INSTALL_FAILED_UPDATE_INCOMPATIBLE`,
+		`uninstall "$PKG"`,
+		`POST_NOTIFICATIONS`,
 	})
 
 	serviceSh, err := os.ReadFile(repoPath("module", "service.sh"))
@@ -251,6 +254,20 @@ func TestAPINotifyEndpointsAndModuleFiles(t *testing.T) {
 		`PasswallHelper.apk`,
 		`helper/install.sh`,
 		`"$MODDIR/bin/passwall-droid" boot`,
+	})
+	if strings.Contains(string(serviceSh), `touch "$MODDIR/.helper_installed"`) {
+		t.Errorf("module/service.sh should let install.sh create .helper_installed only on success")
+	}
+
+	appGradle, err := os.ReadFile(repoPath("android", "app", "build.gradle"))
+	if err != nil {
+		t.Fatalf("read android/app/build.gradle failed: %v", err)
+	}
+	assertContainsAll(t, "android/app/build.gradle", string(appGradle), []string{
+		`../module/module.prop`,
+		`versionCode resolvedVersionCode`,
+		`versionName resolvedVersionName`,
+		`PASSWALL_KEYSTORE_FILE`,
 	})
 
 	manifest, err := os.ReadFile(repoPath("android", "app", "src", "main", "AndroidManifest.xml"))

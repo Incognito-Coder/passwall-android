@@ -1,5 +1,29 @@
 plugins { id 'com.android.application' }
 
+def moduleProp = new Properties()
+def modulePropFile = rootProject.file('../module/module.prop')
+if (modulePropFile.exists()) {
+    modulePropFile.withInputStream { moduleProp.load(it) }
+}
+def resolvedVersionName = (project.findProperty('modVersion') ?: System.getenv('MOD_VERSION') ?: moduleProp.getProperty('version') ?: 'v1.0.0').toString().trim()
+def resolvedVersionCodeRaw = (project.findProperty('modVersionCode') ?: System.getenv('MOD_VERSION_CODE') ?: moduleProp.getProperty('versionCode') ?: '1').toString().trim()
+def resolvedVersionCode = 1
+try {
+    resolvedVersionCode = Integer.parseInt(resolvedVersionCodeRaw)
+} catch (Exception ignored) {
+    resolvedVersionCode = 1
+}
+if (resolvedVersionCode < 1) {
+    resolvedVersionCode = 1
+}
+
+def ksPath = System.getenv('PASSWALL_KEYSTORE_FILE')
+def ksFile = ksPath ? file(ksPath) : null
+def hasCustomSigning = ksFile != null && ksFile.exists() &&
+    System.getenv('ANDROID_KEYSTORE_PASSWORD') &&
+    System.getenv('ANDROID_KEY_ALIAS') &&
+    System.getenv('ANDROID_KEY_PASSWORD')
+
 android {
     namespace 'com.incognito.notificationhelper'
     compileSdk 37
@@ -8,8 +32,24 @@ android {
         applicationId 'com.incognito.notificationhelper'
         minSdk 23
         targetSdk 37
-        versionCode 1
-        versionName '1.0.0'
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+    }
+
+    if (hasCustomSigning) {
+        signingConfigs {
+            persistent {
+                storeFile ksFile
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+        buildTypes {
+            debug {
+                signingConfig signingConfigs.persistent
+            }
+        }
     }
 
     compileOptions {

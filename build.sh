@@ -169,7 +169,7 @@ elif [ -z "$ANDROID_SDK_DIR" ] && [ -d "/usr/local/lib/android/sdk" ]; then
 fi
 if [ "$BUILD_APK" != "false" ] && [ -x "android/gradlew" ] && [ -n "$ANDROID_SDK_DIR" ] && [ -d "$ANDROID_SDK_DIR" ]; then
   echo "Building Passwall Helper companion APK..."
-  (cd android && ANDROID_HOME="$ANDROID_SDK_DIR" ANDROID_SDK_ROOT="$ANDROID_SDK_DIR" ./gradlew --no-daemon --console=plain assembleDebug)
+  (cd android && ANDROID_HOME="$ANDROID_SDK_DIR" ANDROID_SDK_ROOT="$ANDROID_SDK_DIR" ./gradlew --no-daemon --console=plain -PmodVersion="${MOD_VERSION}" -PmodVersionCode="${MOD_VERSION_CODE}" assembleDebug)
   BUILT_APK="android/app/build/outputs/apk/debug/app-debug.apk"
   if [ ! -f "$BUILT_APK" ]; then
     echo "Expected companion APK at $BUILT_APK" >&2
