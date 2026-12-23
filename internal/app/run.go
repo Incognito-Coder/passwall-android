@@ -132,6 +132,14 @@ func RunCLIAction(action string, args []string) bool {
 		handleCLINotify(binName, args)
 		return true
 
+	case "check-update":
+		res := CheckForUpdate(true)
+		fmt.Print(FormatUpdateStatus(res))
+		if res.Error != "" {
+			os.Exit(1)
+		}
+		return true
+
 	case "boot":
 		if pid, ok := isRunning(); ok {
 			fmt.Printf("Already running (PID %d)\n", pid)
@@ -166,7 +174,7 @@ func RunCLIAction(action string, args []string) bool {
 		return false
 
 	default:
-		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|geoview [list|view|lookup]|notify <title> <msg> [type]|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
+		fmt.Printf("Usage: %s [start|boot|stop|status|clients [flush]|geoview [list|view|lookup]|notify <title> <msg> [type]|check-update|reset-config|update-geo [chocolate4u|fdeghy|loyalsoldier]|geo-source [chocolate4u|fdeghy|loyalsoldier]|backup|restore]\n", binName)
 		os.Exit(1)
 	}
 	return true

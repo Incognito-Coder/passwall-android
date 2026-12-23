@@ -37,6 +37,8 @@
               <div class="brand-title-row">
                 <span class="title">Passwall</span>
                 <span id="modVerBadge" class="badge-ver">--</span>
+                <a id="updateAvailBadge" class="badge on hidden" href="#updateCheckSection"
+                  onclick="showTab('settings'); return false;">Update</a>
               </div>
               <div class="brand-sub">Android Transparent Gateway</div>
             </div>
@@ -924,6 +926,28 @@
         <div class="row">
           <button id="btnSendTestNotify" class="btn-blue flex-1" type="button" onclick="sendTestNotification()">Send Test Notification</button>
           <button id="btnCheckNotifyHelper" class="flex-1" type="button" onclick="loadNotifySettings(true)">Check Helper App</button>
+        </div>
+      </div>
+
+      <div class="section-divider" id="updateCheckSection">
+        <div class="header">
+          <div>
+            <div class="panel-heading" style="margin-bottom:2px">Software Update (GitHub)</div>
+            <div class="node-sub-prose" style="margin-top:0">Check latest release from <code>Incognito-Coder/passwall-android</code> (uses direct WAN first with active proxy fallback).</div>
+          </div>
+          <span id="updateStatusBadge" class="badge-ver">Not checked</span>
+        </div>
+
+        <div id="updateMeta" class="meta-mono mb-10">Checking repository release status...</div>
+
+        <div id="updateDetailsWrap" class="hidden mb-10">
+          <div id="updateAssetsList" class="update-assets mb-8"></div>
+          <div id="updateNotesBox" class="update-notes hidden"></div>
+        </div>
+
+        <div class="row">
+          <button id="btnCheckUpdate" class="btn-blue flex-1" type="button" onclick="checkForUpdates(true)">Check for Updates</button>
+          <a id="updateReleaseLink" class="btn-link flex-1" href="https://github.com/Incognito-Coder/passwall-android/releases/latest" target="_blank" rel="noopener noreferrer">Open Releases</a>
         </div>
       </div>
     </div>

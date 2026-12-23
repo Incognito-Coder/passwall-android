@@ -2309,6 +2309,143 @@ function loadSettings() {
     try { applyXraySettingsUI(JSON.parse(text)); } catch (e) { }
   });
   loadNotifySettings(true);
+  checkForUpdates(false);
+}
+
+function isSafeExternalURL(u) {
+  return typeof u === "string" && /^https?:\/\//i.test(u);
+}
+
+function formatAssetSizeShort(bytes) {
+  var b = Number(bytes) || 0;
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+  if (b >= 1024) return Math.round(b / 1024) + " KB";
+  return b + " B";
+}
+
+function applyUpdateUI(d) {
+  if (!d) return;
+  var hdrBadge = document.getElementById("updateAvailBadge");
+  var badge = document.getElementById("updateStatusBadge");
+  var meta = document.getElementById("updateMeta");
+  var details = document.getElementById("updateDetailsWrap");
+  var assetsEl = document.getElementById("updateAssetsList");
+  var notesEl = document.getElementById("updateNotesBox");
+  var relLink = document.getElementById("updateReleaseLink");
+
+  var curVer = d.current_version || "--";
+  var latestVer = d.latest_version || "";
+  var avail = !!d.update_available;
+  var safeRelUrl = isSafeExternalURL(d.release_url) ? d.release_url : "https://github.com/Incognito-Coder/passwall-android/releases/latest";
+
+  if (relLink) {
+    relLink.href = safeRelUrl;
+  }
+  if (hdrBadge) {
+    if (avail && latestVer) {
+      hdrBadge.className = "badge on";
+      hdrBadge.textContent = "Update " + latestVer;
+    } else {
+      hdrBadge.className = "badge on hidden";
+    }
+  }
+  if (d.error) {
+    if (badge) {
+      badge.className = "badge off";
+      badge.textContent = "CHECK FAILED";
+    }
+    if (meta) {
+      meta.textContent = "Current: " + curVer + " | Error: " + d.error;
+    }
+    if (details) details.className = "hidden mb-10";
+    return;
+  }
+  if (badge) {
+    if (avail) {
+      badge.className = "badge on";
+      badge.textContent = "UPDATE AVAILABLE";
+    } else if (latestVer) {
+      badge.className = "badge-ver";
+      badge.textContent = "UP TO DATE";
+    } else {
+      badge.className = "badge-ver";
+      badge.textContent = "Not checked";
+    }
+  }
+  if (meta) {
+    var parts = ["Current: " + curVer];
+    if (latestVer) parts.push("Latest: " + latestVer);
+    if (d.published_at) parts.push("Published: " + d.published_at);
+    if (d.checked_at) parts.push("Checked: " + d.checked_at);
+    if (d.source) parts.push("via " + d.source);
+    meta.textContent = parts.join(" | ");
+  }
+  var hasAssets = d.assets && d.assets.length > 0;
+  var hasNotes = d.release_notes && String(d.release_notes).trim() !== "";
+  if (details) {
+    if (avail && (hasAssets || hasNotes)) {
+      details.className = "mb-10";
+    } else if (hasNotes && !avail) {
+      details.className = "mb-10";
+    } else {
+      details.className = "hidden mb-10";
+    }
+  }
+  if (assetsEl) {
+    if (avail && hasAssets) {
+      var html = "";
+      for (var i = 0; i < d.assets.length; i++) {
+        var a = d.assets[i];
+        if (!a || !isSafeExternalURL(a.url)) continue;
+        html += '<a class="btn-sm btn-link" href="' + escAttr(a.url) + '" target="_blank" rel="noopener noreferrer">' +
+          esc(a.name) + " (" + esc(formatAssetSizeShort(a.size)) + ")</a>";
+      }
+      assetsEl.innerHTML = html;
+      assetsEl.className = html ? "update-assets mb-8" : "hidden";
+    } else {
+      assetsEl.innerHTML = "";
+      assetsEl.className = "hidden";
+    }
+  }
+  if (notesEl) {
+    if (hasNotes) {
+      notesEl.textContent = d.release_notes;
+      notesEl.className = "update-notes";
+    } else {
+      notesEl.textContent = "";
+      notesEl.className = "update-notes hidden";
+    }
+  }
+}
+
+function checkForUpdates(force) {
+  var btn = document.getElementById("btnCheckUpdate");
+  if (force && btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+  }
+  var url = force ? "/api/update?refresh=1" : "/api/update";
+  req("GET", url, null, function (code, text) {
+    if (force && btn) {
+      btn.disabled = false;
+      btn.textContent = "Check for Updates";
+    }
+    var d = safeJSONParse(text);
+    if (d) {
+      applyUpdateUI(d);
+    }
+    if (force) {
+      if (code === 200 && d) {
+        if (d.update_available) {
+          showMsg("Update available: " + d.latest_version + " (current " + d.current_version + ").");
+        } else {
+          showMsg("Passwall is up to date (" + (d.current_version || "--") + ").");
+        }
+      } else {
+        showMsg("Update check failed: " + parseErrMsg(text, "HTTP " + code));
+      }
+    }
+  });
 }
 
 function applyNotifySettingsUI(d) {
@@ -2477,6 +2614,7 @@ function saveDelaySettings() {
 
 applyThemeUI();
 refreshStatus();
+checkForUpdates(false);
 schedulePoll();
 
 function openGeoview(fileKind) {

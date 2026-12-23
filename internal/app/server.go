@@ -150,6 +150,7 @@ func BuildWebMux() *http.ServeMux {
 	mux.HandleFunc("/api/settings/xray", handleXraySettings)
 	mux.HandleFunc("/api/settings/notify", handleNotifySettings)
 	mux.HandleFunc("/api/notify/test", handleNotifyTest)
+	mux.HandleFunc("/api/update", handleUpdateCheck)
 	mux.HandleFunc("/api/config", handleConfig)
 	mux.HandleFunc("/api/config/reset", handleConfigReset)
 	mux.HandleFunc("/api/logs", handleLogs)
@@ -205,6 +206,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		"xray":                  st.Xray,
 		"module_version":        GetModuleVersion(),
 		"xray_version":          GetXrayVersion(),
+		"update":                GetCachedUpdateStatus(),
 		"nodes":                 st.Nodes,
 		"battery_pct":           batPct,
 		"battery_status":        batStatus,
@@ -1606,6 +1608,33 @@ func handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"message": "Notification dispatched to Passwall Helper.",
 	})
+}
+
+func handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	var force bool
+	switch r.Method {
+	case http.MethodGet:
+		q := r.URL.Query()
+		force = q.Get("refresh") == "1" || q.Get("refresh") == "true" || q.Get("force") == "1"
+	case http.MethodPost:
+		force = true
+		var req struct {
+			Refresh *bool `json:"refresh"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.Refresh != nil {
+			force = *req.Refresh
+		}
+	default:
+		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
+		return
+	}
+
+	res := CheckForUpdate(force)
+	if res.Error != "" {
+		writeJSON(w, http.StatusBadGateway, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func handleLogs(w http.ResponseWriter, r *http.Request) {
