@@ -4,13 +4,13 @@ set -euo pipefail
 # Allow passing version, versionCode, xray version, build target, and geo rules source via args or env:
 # Usage: ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
 # BUILD_TARGET: all (default: universal + arm64-v8a + armeabi-v7a), universal, arm64-v8a, armeabi-v7a
-# GEO_SOURCE:   chocolate4u (default), fdeghy, loyalsoldier
+# GEO_SOURCE:   fdeghy (default), chocolate4u, loyalsoldier
 # BUILD_APK:    auto (default), true, false
-MOD_VERSION="${1:-${MOD_VERSION:-v1.3.2}}"
+MOD_VERSION="${1:-${MOD_VERSION:-v1.3.3}}"
 MOD_VERSION_CODE="${2:-${MOD_VERSION_CODE:-}}"
-XRAY_VER="${3:-${XRAY_VER:-v26.12.22}}"
+XRAY_VER="${3:-${XRAY_VER:-v26.12.31}}"
 BUILD_TARGET="${4:-${BUILD_TARGET:-all}}"
-GEO_SOURCE="${5:-${GEO_SOURCE:-chocolate4u}}"
+GEO_SOURCE="${5:-${GEO_SOURCE:-fdeghy}}"
 BUILD_APK="${6:-${BUILD_APK:-auto}}"
 
 if [ -z "${MOD_VERSION_CODE}" ]; then

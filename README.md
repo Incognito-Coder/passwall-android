@@ -9,12 +9,12 @@
   <a href="https://github.com/Incognito-Coder/passwall-android/stargazers"><img src="https://img.shields.io/github/stars/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Stars&color=d29922" alt="GitHub Stars"></a>
   <img src="https://img.shields.io/badge/Android-6.0--17-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0 to 17">
   <img src="https://img.shields.io/badge/Arch-arm64--v8a%20%7C%20armeabi--v7a-6e7681?style=for-the-badge" alt="Architectures">
-  <img src="https://img.shields.io/badge/Core-Xray--core%20v26.12.22%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core v26.12.22 + Go 1.23">
+  <img src="https://img.shields.io/badge/Core-Xray--core%20v26.12.31%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core v26.12.31 + Go 1.23">
   <img src="https://img.shields.io/badge/Magisk%20%7C%20KernelSU%20%7C%20APatch-Supported-8957e5?style=for-the-badge" alt="Magisk, KernelSU, APatch">
   <a href="#donations--support"><img src="https://img.shields.io/badge/Donate-TON%20%7C%20GRAM%20%7C%20USDT(TON)-0098ea?style=for-the-badge&logo=ton&logoColor=white" alt="Donate TON, GRAM, or USDT"></a>
 </p>
 
-OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 17 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core v26.12.22+` and an embedded ES5 web dashboard.
+OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 17 (`armeabi-v7a` and `arm64-v8a`), powered by `xray-core v26.12.31+` and an embedded ES5 web dashboard.
 
 > Independent Go implementation for Android (Magisk / KernelSU / APatch), inspired by OpenWrt Passwall.
 
@@ -77,7 +77,7 @@ OpenWrt Passwall-style transparent proxy module for Android 6.0 through Android 
 
 - **Transparent Proxy (Local & Hotspot/USB):** Proxies local apps (`OUTPUT`) and tethered clients (`PREROUTING`) across `wlan*`, `ap*`, `swlan*`, `rndis*`, `ncm*` with automatic `rp_filter=0`, `route_localnet=1`, and NAT masquerading.
 - **Android 6.0+ & ARMv7 Support:** Auto-detects `xt_TPROXY` and falls back to `nat REDIRECT` on legacy kernels, tuned with `GOGC=80` and `GOMEMLIMIT=128MiB`.
-- **Xray-core `v26.12.22+`:** Uses flat outbound `settings` and `freedom` `block` outbound, with automatic migration of legacy `settings.vnext` / `settings.servers` and `pinnedPeerCertificateSha256` configs.
+- **Xray-core `v26.12.31+`:** Uses flat outbound `settings` and `freedom` `block` outbound, with automatic migration of legacy `settings.vnext` / `settings.servers` and `pinnedPeerCertificateSha256` configs.
 - **Android 12+ Offload Bypass & Watchdog:** Disables hardware tether offload and restores Netfilter rules/sysctls when Android resets tables.
 - **Persistent Config & Reset:** Preserves `config.json` and `state.json` under `/data/adb/passwall/` across updates, includes KernelSU `module.yaml`, persists stopped state across reboots, and supports one-click `Reset to Default`.
 - **Passwall Helper APK & Notifications:** Bundles `com.incognito.notificationhelper` (`PasswallHelper.apk`) with `/system/bin/notify` for full-screen WebView access and lifecycle/tether IP alerts.
@@ -163,11 +163,11 @@ chmod +x build.sh
 ./build.sh
 
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.3.2 132
-MOD_VERSION=v1.3.2 MOD_VERSION_CODE=132 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+./build.sh v1.3.3 133
+MOD_VERSION=v1.3.3 MOD_VERSION_CODE=133 GEO_SOURCE=chocolate4u BUILD_APK=false ./build.sh
 ```
 
-Pushing a tag (e.g. `v1.3.2`) triggers GitHub Actions to build universal, ARM64, and ARMv7 ZIPs with `XTLS/Xray-core`, geo rules (`Chocolate4U` by default, or `FDeghy`/`Loyalsoldier` via `workflow_dispatch`), and `PasswallHelper.apk`.
+Pushing a tag (e.g. `v1.3.3`) triggers GitHub Actions to build universal, ARM64, and ARMv7 ZIPs with `XTLS/Xray-core`, geo rules (`FDeghy` by default, or `Chocolate4U`/`Loyalsoldier` via `workflow_dispatch`), and `PasswallHelper.apk`.
 
 ## CLI Usage (ADB / Termux)
 

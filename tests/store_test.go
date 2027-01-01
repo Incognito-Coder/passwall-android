@@ -278,7 +278,10 @@ func TestGeoConfigDefaultsAndLoadState(t *testing.T) {
 		st.Geo.BlockIPs == nil || len(st.Geo.BlockIPs) != 0 {
 		t.Errorf("expected empty non-nil geo slices: %+v", st.Geo)
 	}
-	if !strings.Contains(st.Geo.GeoIPURL, "geoip.dat") || !strings.Contains(st.Geo.GeoSiteURL, "geosite.dat") {
+	if app.DefaultGeoSource != "fdeghy" {
+		t.Errorf("expected default app.DefaultGeoSource fdeghy, got %q", app.DefaultGeoSource)
+	}
+	if st.Geo.GeoSource != "fdeghy" || !strings.Contains(st.Geo.GeoIPURL, "FDeghy/Iran-v2ray-rules") || !strings.Contains(st.Geo.GeoSiteURL, "FDeghy/Iran-v2ray-rules") {
 		t.Errorf("unexpected default geo URLs: %+v", st.Geo)
 	}
 }
@@ -345,6 +348,10 @@ func TestGeoSourcePresetsAndSwitching(t *testing.T) {
 	pChoco, ok := domain.LookupGeoPreset("chocolate4u")
 	if !ok {
 		t.Fatal("missing chocolate4u preset")
+	}
+
+	if app.DefaultGeoSource != "fdeghy" {
+		t.Fatalf("expected initial DefaultGeoSource to be fdeghy, got %q", app.DefaultGeoSource)
 	}
 
 	app.DefaultGeoSource = "fdeghy"

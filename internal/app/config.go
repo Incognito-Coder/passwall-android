@@ -60,8 +60,8 @@ var (
 		"/data/vendor/dhcp/*lease*",
 	}
 	WebListenAddr    = "0.0.0.0:9090"
-	AppVersion       = "v1.3.2"
-	DefaultGeoSource = "chocolate4u"
+	AppVersion       = "v1.3.3"
+	DefaultGeoSource = "fdeghy"
 
 	PersistDir         = "/data/adb/passwall"
 	PersistBaseConfig  = PersistDir + "/config.json"
@@ -159,7 +159,7 @@ func GetModuleVersion() string {
 		cachedModVer = AppVersion
 		return cachedModVer
 	}
-	cachedModVer = "v1.3.2"
+	cachedModVer = "v1.3.3"
 	return cachedModVer
 }
 

@@ -7,7 +7,7 @@ import (
 )
 
 // DefaultGeoSource identifies the default built-in geo ruleset preset.
-var DefaultGeoSource = "chocolate4u"
+var DefaultGeoSource = "fdeghy"
 
 // SubProfile describes a subscription feed configuration.
 type SubProfile struct {
@@ -162,12 +162,15 @@ func LookupGeoPreset(id string) (GeoPreset, bool) {
 	return GeoPreset{}, false
 }
 
-// DefaultGeoPreset returns the active default GeoPreset for defaultSource (or Chocolate4U fallback).
+// DefaultGeoPreset returns the active default GeoPreset for defaultSource (or FDeghy fallback).
 func DefaultGeoPreset(defaultSource string) GeoPreset {
 	if p, ok := LookupGeoPreset(defaultSource); ok {
 		return p
 	}
 	if p, ok := LookupGeoPreset(DefaultGeoSource); ok {
+		return p
+	}
+	if p, ok := LookupGeoPreset("fdeghy"); ok {
 		return p
 	}
 	return BuiltinGeoPresets[0]

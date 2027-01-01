@@ -456,16 +456,16 @@
         <div class="section-box" style="margin-bottom:0">
           <div class="section-heading">Geo Ruleset Source</div>
           <select id="geoSourceSel" onchange="onGeoSourceSelect(this.value)">
-            <option value="chocolate4u">Iran Rules — Chocolate4U/Iran-v2ray-rules</option>
             <option value="fdeghy">Iran Rules — FDeghy/Iran-v2ray-rules</option>
+            <option value="chocolate4u">Iran Rules — Chocolate4U/Iran-v2ray-rules</option>
             <option value="loyalsoldier">Global Rules — Loyalsoldier/v2ray-rules-dat</option>
             <option value="custom">Custom Download URLs</option>
           </select>
           <div class="chip-row">
-            <button id="geoPreset-chocolate4u" class="btn-sm" type="button"
-              onclick="setGeoPreset('chocolate4u')">Chocolate4U (Iran)</button>
             <button id="geoPreset-fdeghy" class="btn-sm" type="button" onclick="setGeoPreset('fdeghy')">FDeghy
               (Iran)</button>
+            <button id="geoPreset-chocolate4u" class="btn-sm" type="button"
+              onclick="setGeoPreset('chocolate4u')">Chocolate4U (Iran)</button>
             <button id="geoPreset-loyalsoldier" class="btn-sm" type="button"
               onclick="setGeoPreset('loyalsoldier')">Loyalsoldier (Global)</button>
           </div>
@@ -473,11 +473,11 @@
 
           <div class="field-lbl">GeoIP Download URL</div>
           <input id="geoIpUrlInput" type="text" oninput="syncGeoSourceSelection()"
-            placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat">
+            placeholder="https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat">
 
           <div class="field-lbl">GeoSite Download URL</div>
           <input id="geoSiteUrlInput" type="text" oninput="syncGeoSourceSelection()"
-            placeholder="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat">
+            placeholder="https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat">
 
           <label class="chk-inline">
             <input id="geoInsecureChk" type="checkbox">

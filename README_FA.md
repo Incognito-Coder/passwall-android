@@ -11,12 +11,12 @@
   <a href="https://github.com/Incognito-Coder/passwall-android/stargazers"><img src="https://img.shields.io/github/stars/Incognito-Coder/passwall-android?style=for-the-badge&logo=github&label=Stars&color=d29922" alt="GitHub Stars"></a>
   <img src="https://img.shields.io/badge/Android-6.0--17-3ddc84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0 to 17">
   <img src="https://img.shields.io/badge/Arch-arm64--v8a%20%7C%20armeabi--v7a-6e7681?style=for-the-badge" alt="Architectures">
-  <img src="https://img.shields.io/badge/Core-Xray--core%20v26.12.22%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core v26.12.22 + Go 1.23">
+  <img src="https://img.shields.io/badge/Core-Xray--core%20v26.12.31%20%2B%20Go%201.23-00add8?style=for-the-badge&logo=go&logoColor=white" alt="Xray-core v26.12.31 + Go 1.23">
   <img src="https://img.shields.io/badge/Magisk%20%7C%20KernelSU%20%7C%20APatch-Supported-8957e5?style=for-the-badge" alt="Magisk, KernelSU, APatch">
   <a href="#حمایت-مالی-ton-network"><img src="https://img.shields.io/badge/Donate-TON%20%7C%20GRAM%20%7C%20USDT(TON)-0098ea?style=for-the-badge&logo=ton&logoColor=white" alt="Donate TON, GRAM, or USDT"></a>
 </div>
 
-ماژول پروکسی شفاف مشابه Passwall لینوکس/OpenWrt برای سیستم‌عامل اندروید ۶.۰ تا ۱۷ (معماری‌های `armeabi-v7a` و `arm64-v8a`) بر پایه هسته قدرتمند `xray-core v26.12.22+` به همراه پنل کاربری وب (داشبورد ES5).
+ماژول پروکسی شفاف مشابه Passwall لینوکس/OpenWrt برای سیستم‌عامل اندروید ۶.۰ تا ۱۷ (معماری‌های `armeabi-v7a` و `arm64-v8a`) بر پایه هسته قدرتمند `xray-core v26.12.31+` به همراه پنل کاربری وب (داشبورد ES5).
 
 > پیاده‌سازی مستقل با زبان Go برای اندروید (Magisk / KernelSU / APatch)، با الهام از OpenWrt Passwall.
 
@@ -85,7 +85,7 @@
 
 - **پروکسی شفاف (محلی و هات‌اسپات/USB):** هدایت ترافیک اپ‌های گوشی (`OUTPUT`) و دستگاه‌های متصل (`PREROUTING`) روی رابط‌های `wlan*`، `ap*`، `swlan*`، `rndis*` و `ncm*` با تنظیم خودکار `rp_filter=0`، `route_localnet=1` و NAT masquerading.
 - **پشتیبانی از اندروید ۶.۰+ و ARMv7:** تشخیص خودکار `xt_TPROXY` و بازگشت به `nat REDIRECT` روی کرنل‌های قدیمی، همراه با `GOGC=80` و `GOMEMLIMIT=128MiB`.
-- **هسته `Xray-core v26.12.22+`:** ساختار جدید `settings` مسطح و خروجی `freedom` `block` با مهاجرت خودکار کانفیگ‌های قدیمی `settings.vnext` / `settings.servers` و `pinnedPeerCertificateSha256`.
+- **هسته `Xray-core v26.12.31+`:** ساختار جدید `settings` مسطح و خروجی `freedom` `block` با مهاجرت خودکار کانفیگ‌های قدیمی `settings.vnext` / `settings.servers` و `pinnedPeerCertificateSha256`.
 - **دور زدن Offload در اندروید ۱۲+ و واچ‌داگ:** غیرفعال‌سازی Hardware Tether Offload و بازگردانی خودکار رول‌های Netfilter و sysctl.
 - **حفظ تنظیمات و بازنشانی:** نگهداری `config.json` و `state.json` در `/data/adb/passwall/` هنگام آپدیت، فراداده `module.yaml` برای KernelSU، حفظ وضعیت خاموش در ریبوت و بازنشانی با یک کلیک (`Reset to Default`).
 - **اپلیکیشن Passwall Helper و اعلان‌ها:** باندل خودکار `com.incognito.notificationhelper` (`PasswallHelper.apk`) به همراه `/system/bin/notify` برای نمایش داشبورد تمام‌صفحه و اعلان‌های وضعیت و آی‌پی تترینگ.
@@ -185,13 +185,13 @@ chmod +x build.sh
 ./build.sh
 
 # ./build.sh [MOD_VERSION] [MOD_VERSION_CODE] [XRAY_VER] [BUILD_TARGET] [GEO_SOURCE] [BUILD_APK]
-./build.sh v1.3.2 132
-MOD_VERSION=v1.3.2 MOD_VERSION_CODE=132 GEO_SOURCE=fdeghy BUILD_APK=false ./build.sh
+./build.sh v1.3.3 133
+MOD_VERSION=v1.3.3 MOD_VERSION_CODE=133 GEO_SOURCE=chocolate4u BUILD_APK=false ./build.sh
 ```
 
 </div>
 
-ارسال تگ (مثلاً `v1.3.2`) باعث اجرای خودکار GitHub Actions و انتشار فایل‌های Universal / ARMv7 / ARM64 به همراه Xray، دیتابیس‌های ژئو و `PasswallHelper.apk` می‌شود.
+ارسال تگ (مثلاً `v1.3.3`) باعث اجرای خودکار GitHub Actions و انتشار فایل‌های Universal / ARMv7 / ARM64 به همراه Xray، دیتابیس‌های ژئو (به طور پیش‌فرض `FDeghy` یا انتخاب `Chocolate4U`/`Loyalsoldier` در `workflow_dispatch`) و `PasswallHelper.apk` می‌شود.
 
 ---
 

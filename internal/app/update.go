@@ -131,7 +131,7 @@ func parseVersionParts(raw string) ([]int, bool) {
 	return parts, true
 }
 
-// CompareVersions compares two semantic versions (ignoring leading 'v' and suffixes like '-v26.12.22').
+// CompareVersions compares two semantic versions (ignoring leading 'v' and suffixes like '-v26.12.31').
 // Returns -1 if current < latest, 0 if equal or non-semver, and 1 if current > latest.
 func CompareVersions(current, latest string) int {
 	a, okA := parseVersionParts(current)

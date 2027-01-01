@@ -326,6 +326,7 @@ func TestGeoviewRESTEndpointsAndUI(t *testing.T) {
 func TestGeoviewRealDatFilesIfPresent(t *testing.T) {
 	candidates := [][2]string{
 		{repoPath("dist", "common", "bin", "geoip.dat"), repoPath("dist", "common", "bin", "geosite.dat")},
+		{repoPath(".cache", "downloads", "geo", "fdeghy", "geoip.dat"), repoPath(".cache", "downloads", "geo", "fdeghy", "geosite.dat")},
 		{repoPath(".cache", "downloads", "geo", "chocolate4u", "geoip.dat"), repoPath(".cache", "downloads", "geo", "chocolate4u", "geosite.dat")},
 	}
 	var geoipPath, geositePath string

@@ -8,8 +8,8 @@ import (
 
 // Overridden at build time via -ldflags in build.sh.
 var (
-	AppVersion       = "v1.3.2"
-	DefaultGeoSource = "chocolate4u"
+	AppVersion       = "v1.3.3"
+	DefaultGeoSource = "fdeghy"
 )
 
 func main() {
